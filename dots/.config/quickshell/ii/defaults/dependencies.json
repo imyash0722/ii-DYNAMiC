@@ -323,6 +323,24 @@
             "label": "System Health: package cache",
             "description": "Cleaning old package versions, and merging .pacnew files.",
             "packages": [{ "arch": "pacman-contrib", "fedora": null, "bin": "paccache" }]
+        },
+        {
+            "id": "qylock",
+            "tier": "optional",
+            "label": "Qylock SDDM",
+            "description": "SDDM login screen presets from Darkkal44/qylock.",
+            "packages": [
+                { "arch": "sddm", "fedora": "sddm", "bin": "sddm" },
+                { "arch": "qt6-5compat", "fedora": "qt6-qt5compat" },
+                { "arch": "qt6-svg", "fedora": "qt6-qtsvg" },
+                { "arch": "qt6-multimedia", "fedora": "qt6-qtmultimedia" },
+                { "arch": "qt6-multimedia-ffmpeg", "fedora": null },
+                { "arch": "gst-plugins-base", "fedora": "gstreamer1-plugins-base" },
+                { "arch": "gst-plugins-good", "fedora": "gstreamer1-plugins-good" },
+                { "arch": "gst-plugins-bad", "fedora": null },
+                { "arch": "gst-plugins-ugly", "fedora": null },
+                { "name": "fzf", "bin": "fzf" }
+            ]
         }
     ]
 }

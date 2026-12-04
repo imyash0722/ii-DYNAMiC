@@ -644,19 +644,6 @@ Singleton {
             configFileView.writeAdapter();
             root._adapterMatchesDisk();
             LocalPreferences.syncFromConfig();
-            if (root.options?.lock?.loginScreen?.autoSync && !Quickshell.env("QSGREET_THEME"))
-                greeterSyncTimer.restart();
-        }
-    }
-
-    Timer {
-        id: greeterSyncTimer
-        interval: 700
-        repeat: false
-        onTriggered: {
-            if (!root.ready || !(root.options?.lock?.loginScreen?.autoSync ?? false) || Quickshell.env("QSGREET_THEME"))
-                return;
-            Quickshell.execDetached(["bash", Quickshell.shellPath("scripts/greeter/sync-greeter.sh"), "--quiet"]);
         }
     }
 
@@ -1142,7 +1129,7 @@ Singleton {
     //
     // Bump `currentConfigVersion` and add a matching block to `migrateRaw()`
     // whenever an existing key changes type or meaning.
-    readonly property int currentConfigVersion: 35
+    readonly property int currentConfigVersion: 37
     // Defaults have to be captured before the file lands, because deserializing
     // is what destroys them. FileView loads asynchronously, so at component
     // completion the adapter still holds nothing but the QML defaults.
@@ -1948,6 +1935,15 @@ Singleton {
                     "id": "shellApps"
                 });
                 console.log("[Config] Added Shell apps search result group above Applications");
+            }
+        }
+
+        // v35 -> v37: Qylock handles SDDM login only (not in-session lockscreen);
+        // drop legacy lock.loginScreen (greetd) and any temporary lock.useQylock flag.
+        if (from < 37) {
+            if (raw.lock && typeof raw.lock === "object" && !Array.isArray(raw.lock)) {
+                delete raw.lock.loginScreen;
+                delete raw.lock.useQylock;
             }
         }
 
@@ -3462,7 +3458,7 @@ Singleton {
                     // Blur behind translucent app windows and the scratchpad backdrop.
                     property bool appWindows: true
                     property bool advancedOptions: false
-                    property int passes: 3
+                    property int passes: 2
                     property real noise: 0.05
                     property real contrast: 0.89
                     property real brightness: 1.0
@@ -5468,7 +5464,7 @@ Singleton {
                     // is built on open and released after the closing fade. On: built
                     // once and kept, so openings are instant at the price of the
                     // tiles' RAM while idle.
-                    property bool keepDashboardLoaded: true
+                    property bool keepDashboardLoaded: false
                 }
 
                 property JsonObject appearance: JsonObject {
@@ -7110,9 +7106,6 @@ Singleton {
                         property string criticalOverride: "full" // "full" | "none" — critical notifications bypass privacy redaction
                     }
                 }
-                property JsonObject loginScreen: JsonObject {
-                    property bool autoSync: true
-                }
             }
 
             property JsonObject media: JsonObject {
@@ -8602,8 +8595,8 @@ Singleton {
                     // on = continuous capture, which also re-captures the shade's own output.
                     property bool liveBackdrop: false
                 }
-                property bool keepRightSidebarLoaded: true
-                property bool keepLeftSidebarLoaded: true
+                property bool keepRightSidebarLoaded: false
+                property bool keepLeftSidebarLoaded: false
                 property bool dashboardEntranceAnimations: false
                 property bool volumeDialogMediaWidget: true
                 property JsonObject bottomGroup: JsonObject {

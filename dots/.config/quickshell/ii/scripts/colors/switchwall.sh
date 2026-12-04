@@ -988,10 +988,6 @@ done"
         max_height_desired="$(hyprctl monitors -j | jq '([.[].height] | min)' | xargs)"
         post_process "$max_width_desired" "$max_height_desired" "$imgpath"
     fi
-
-    if [[ -x "$SCRIPT_DIR/../greeter/sync-greeter.sh" ]] && [[ "$(jq -r '.lock.loginScreen.autoSync // true' "$SHELL_CONFIG_FILE" 2>/dev/null)" != "false" ]]; then
-        bash "$SCRIPT_DIR/../greeter/sync-greeter.sh" --quiet &
-    fi
 }
 
 main() {

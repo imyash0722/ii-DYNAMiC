@@ -63,21 +63,40 @@ class LazyModuleAndTrayUiContractTests(unittest.TestCase):
         sym = (MODS / "common" / "widgets" / "MaterialSymbol.qml").read_text(encoding="utf-8")
         self.assertIn("verticalAlignment: Text.AlignVCenter", sym)
 
-    def test_greeter_mirrors_lockscreen_and_integrates_with_settings(self):
+    def test_qylock_sddm_replaces_greetd_and_keeps_builtin_lockscreen(self):
         for rel in ("ii/lock", "common/panels/lock"):
             qmldir = MODS / rel / "qmldir"
             self.assertTrue(qmldir.is_file(), f"Missing qmldir in {rel}")
-        greeter = (MODS / "ii" / "lock" / "GreeterSurface.qml").read_text(encoding="utf-8")
-        self.assertIn("LockWidgetLayer {", greeter)
-        self.assertIn("LockSurface {", greeter)
-        self.assertIn("MultiEffect {", greeter)
         lock_cfg = (MODS / "settings" / "configs" / "LockScreenConfig.qml").read_text(encoding="utf-8")
-        self.assertIn("LoginScreenCard {", lock_cfg)
-        card = (MODS / "settings" / "configs" / "lockscreen" / "LoginScreenCard.qml").read_text(encoding="utf-8")
-        self.assertIn("Config.options.lock.loginScreen.autoSync", card)
+        self.assertNotIn("LoginScreenCard {", lock_cfg)
+        self.assertNotIn("useQylock", lock_cfg)
+        self.assertIn('pageId: "loginScreen"', lock_cfg)
+        self.assertFalse((MODS / "settings" / "configs" / "lockscreen" / "LoginScreenCard.qml").exists())
+
+        registry = (MODS / "common" / "SettingsPageRegistry.qml").read_text(encoding="utf-8")
+        self.assertIn('"id": "loginScreen"', registry)
+        self.assertIn("modules/settings/configs/LoginScreenConfig.qml", registry)
+
+        login_cfg = (MODS / "settings" / "configs" / "LoginScreenConfig.qml").read_text(encoding="utf-8")
+        self.assertIn("scripts/lock/qylock.sh", login_cfg)
+        self.assertIn("presetDetails", login_cfg)
+        self.assertIn("install-sddm", login_cfg)
+        self.assertNotIn("set-lock", login_cfg)
+        self.assertNotIn("sync-greeter.sh", login_cfg)
+
         cfg = (MODS / "common" / "Config.qml").read_text(encoding="utf-8")
-        self.assertIn("property JsonObject loginScreen: JsonObject", cfg)
-        self.assertIn("greeterSyncTimer.restart()", cfg)
+        self.assertNotIn("property bool useQylock", cfg)
+        self.assertNotIn("greeterSyncTimer", cfg)
+        self.assertNotIn("property JsonObject loginScreen:", cfg)
+
+        switchwall = (DOTS_II / "scripts" / "colors" / "switchwall.sh").read_text(encoding="utf-8")
+        self.assertNotIn("sync-greeter.sh", switchwall)
+
+        qylock_sh = (DOTS_II / "scripts" / "lock" / "qylock.sh").read_text(encoding="utf-8")
+        self.assertIn("Darkkal44/qylock.git", qylock_sh)
+        self.assertIn("material-you-dark", qylock_sh)
+        self.assertIn("systemctl enable sddm.service", qylock_sh)
+        self.assertNotIn("quickshell-lockscreen", qylock_sh.split("#!/usr/bin/env bash")[1].replace("Does not alter the in-session lockscreen", ""))
 
 
 if __name__ == "__main__":

@@ -409,12 +409,6 @@ Item {
             Layout.fillWidth: true
         }
 
-        // ── Login Screen (quickshell-greetd) ────────────────────────────
-        LoginScreenCard {
-            Layout.topMargin: 12
-            Layout.fillWidth: true
-        }
-
         // ── Behavior ────────────────────────────────────────────────────
         // Search clones these controls out of context: nothing here may name a page id.
         ContentSection {
@@ -521,6 +515,10 @@ Item {
                 Layout.fillWidth: true
                 spacing: 8
 
+                RelatedChip {
+                    pageId: "loginScreen"
+                    label: Translation.tr("Login Screen")
+                }
                 RelatedChip {
                     pageId: "colors"
                     label: Translation.tr("Lock wallpaper")

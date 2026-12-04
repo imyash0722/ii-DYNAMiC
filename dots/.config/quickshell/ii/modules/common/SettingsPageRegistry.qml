@@ -470,6 +470,13 @@ Singleton {
             "aliases": ["Face ID", "Gaze", "Facial recognition", "Fingerprint", "Biometrics", "fprintd", "Fingerprint reader", "Lock blur", "Vignette", "Color wash", "Desaturate"]
         },
         {
+            "id": "loginScreen",
+            "name": "Login Screen",
+            "icon": "login",
+            "component": "modules/settings/configs/LoginScreenConfig.qml",
+            "aliases": ["SDDM", "Qylock", "Greeter", "Display manager", "Boot login", "SDDM preset"]
+        },
+        {
             "id": "about",
             "name": "About & Updates",
             "icon": "info",
@@ -527,7 +534,7 @@ Singleton {
         {
             "id": "desktopWindows",
             "name": "Desktop & Windows",
-            "pageIds": ["wallpaper", "workspaces", "overview", "windows", "tiling", "lockScreen", "widgets"]
+            "pageIds": ["wallpaper", "workspaces", "overview", "windows", "tiling", "lockScreen", "loginScreen", "widgets"]
         },
         {
             "id": "tools",
