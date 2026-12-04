@@ -2677,10 +2677,22 @@ Scope {
             property real animatedHeight: root.targetHeight
             height: (root.centerInBar && !BarInteraction.autoHide && !root.pillShape) ? root.centerBarProgress * container.animatedHeight : container.animatedHeight
 
+            readonly property bool overlayActive: root.dashboardActive || root.expanded || root.searchActive
+                || root.wallpaperActive || root.sessionActive || root.askpassActive
+                || root.colorPickerActive || root.displayModesActive || root.localSendRequestActive
+            // Smoothly uncover an overlay when the center-in-bar pill starts from an auto-hidden bar,
+            // instead of teleporting y across `barHiddenAmount` in a single frame.
+            property real centerOverlayMix: (root.centerInBar && container.overlayActive) ? 1.0 : 0.0
+            Behavior on centerOverlayMix {
+                enabled: root.centerInBar
+                NumberAnimation {
+                    duration: Math.round(330 * Appearance.animMultiplier)
+                    easing.type: Easing.OutBack
+                    easing.overshoot: root.hidden ? 0.9 : 0.3
+                }
+            }
+
             y: {
-                const isOverlay = root.dashboardActive || root.expanded || root.searchActive
-                    || root.wallpaperActive || root.sessionActive || root.askpassActive
-                    || root.colorPickerActive || root.displayModesActive || root.localSendRequestActive;
                 if (root.pillShape) {
                     let shown = root.pillInset;
                     if (!root.centerInBar && root.hasTopBar)
@@ -2691,14 +2703,14 @@ Scope {
                         shown += Config.options.appearance.wrappedFrameThickness;
                     const away = -container.height - 10;
                     if (root.centerInBar)
-                        return isOverlay ? shown : (shown - root.barHiddenAmount);
+                        return shown - (1.0 - container.centerOverlayMix) * root.barHiddenAmount;
                     return root.hidden ? away : shown;
                 }
                 if (root.centerInBar) {
                     let shown = 0;
                     if (root.usingWrappedFrame)
                         shown += Config.options.appearance.wrappedFrameThickness;
-                    return isOverlay ? shown : (shown - root.barHiddenAmount);
+                    return shown - (1.0 - container.centerOverlayMix) * root.barHiddenAmount;
                 }
                 if (root.hidden && !root.centerInBar)
                     return -root.targetHeight - 10;
@@ -2927,10 +2939,12 @@ Scope {
                     : Appearance.colors.colLayer0
 
                 // Skip allocating/blurring giant offscreen MultiEffect shadow FBOs on
-                // large faces (dashboard, search, wallpaper, session, window switcher).
+                // large faces (dashboard, search, wallpaper, session, window switcher),
+                // including across their closing morph, while keeping shadows smoothly
+                // attached until `container` finishes sliding/collapsing offscreen.
                 layer.enabled: (Config.options.bar.floatingNotch.dropShadow ?? false)
-                    && !root.hidden && root.oledFade > 0
-                    && !container.largeFace && !root.windowSwitcherActive
+                    && container.visible && root.oledFade > 0
+                    && !container.dampedMorph
                     && notchContent.dashboardReveal <= 0.001
                 layer.smooth: true
                 layer.effect: MultiEffect {

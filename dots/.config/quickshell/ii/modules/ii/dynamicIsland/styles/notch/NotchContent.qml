@@ -447,8 +447,8 @@ Item {
     /** How far a face dims before the swap; the rest of the change is the blur. */
     readonly property real morphFloor: 0.15
 
-    /** 0 = the faces, 1 = the dashboard; one clock for both halves of the crossfade. */
-    property real dashboardReveal: content.isDashboard ? 1 : 0
+    /** 0 = the faces, 1 = the dashboard; wait for async loader item after idle unload. */
+    property real dashboardReveal: (content.isDashboard && dashboardLoader.item !== null) ? 1 : 0
     Behavior on dashboardReveal {
         NumberAnimation {
             duration: Math.round(320 * Appearance.animMultiplier)
