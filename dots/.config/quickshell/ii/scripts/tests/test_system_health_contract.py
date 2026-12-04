@@ -229,6 +229,42 @@ class GuardTests(unittest.TestCase):
         self.assertIn(".health.guard.enable", guard)
         self.assertIn(".health.guard.openTerminal", guard)
 
+    def test_guard_refuses_duplicate_instance_when_already_loaded(self):
+        import os
+        import subprocess
+        import tempfile
+
+        setup = (DOTS.parents[1] / "setup-ii-p3drovfx.sh").read_text(encoding="utf-8")
+        self.assertIn("quickshell_guard_pids", setup)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            marker = tmp_path / "spawned"
+            fake_bin = tmp_path / "bin"
+            fake_bin.mkdir()
+            fake_qs = fake_bin / "qs"
+            fake_qs.write_text(
+                "#!/usr/bin/env bash\n"
+                "if [[ \"$*\" == *\"--private-check-compat\"* ]]; then exit 0; fi\n"
+                "if [[ \"$*\" == *\"ipc show\"* ]]; then printf 'target settings\\n'; exit 0; fi\n"
+                f"touch {marker}\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake_qs.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+                "XDG_RUNTIME_DIR": str(tmp_path),
+                "QS_GUARD_DRY": "1",
+            }
+            res = subprocess.run(
+                ["bash", str(GUARD / "qs-guard.sh"), "-c", "ii"],
+                env=env, capture_output=True, text=True, timeout=10,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertFalse(marker.exists(), "qs-guard.sh launched a duplicate shell while one was already loaded")
+
     def test_hook_is_offered_once_the_app_is_installed(self):
         # Recommended on the Overview, whichever way the helper was built, and before
         # the dump access: one offer at a time.

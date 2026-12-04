@@ -45,6 +45,25 @@ config="${XDG_CONFIG_HOME:-$HOME/.config}/illogical-impulse/config.json"
 
 have() { command -v "$1" >/dev/null 2>&1; }
 
+loaded() {
+    qs "${args[@]}" ipc show 2>/dev/null | grep -q '^target '
+}
+
+guard_lock_fd=""
+acquire_guard_lock() {
+    have flock || return 0
+    local lock_key lock_dir="${XDG_RUNTIME_DIR:-/tmp}"
+    lock_key="$(printf '%s' "${args[*]}" | cksum | awk '{print $1}')"
+    exec {guard_lock_fd}>"$lock_dir/ii-qs-guard-${lock_key}.lock" || return 0
+    if ! flock -w 3 "$guard_lock_fd"; then
+        return 1
+    fi
+}
+
+close_guard_lock() {
+    [[ -n "${guard_lock_fd:-}" ]] && eval "exec ${guard_lock_fd}>&-" 2>/dev/null || true
+}
+
 # opt <jq path> <default>: a boolean from the shell's config. jq's `//` would turn
 # a stored false into the default, so null is tested for instead.
 opt() {
@@ -76,7 +95,17 @@ if ! have qs; then
     notify 3 600 "Quickshell is not installed, so the shell cannot start."
     exit 127
 fi
+if loaded; then
+    exit 0
+fi
+if ! acquire_guard_lock; then
+    exit 0
+fi
+if loaded; then
+    exit 0
+fi
 if [[ "$(opt .health.guard.enable true)" == false ]]; then
+    close_guard_lock
     exec qs "${args[@]}"
 fi
 
@@ -128,10 +157,6 @@ describe() {
     else
         printf 'exit code %s' "$1"
     fi
-}
-
-loaded() {
-    qs "${args[@]}" ipc show 2>/dev/null | grep -q '^target '
 }
 
 not_started() {
@@ -203,7 +228,10 @@ early=0
 crashes=()
 while :; do
     started=$SECONDS
-    qs "${args[@]}" &
+    (
+        close_guard_lock
+        exec qs "${args[@]}"
+    ) &
     child=$!
 
     # A shell whose config failed to load keeps running and shows nothing. It
@@ -223,7 +251,10 @@ while :; do
     fi
     if [[ "$up" == true && -z "${patches_checked:-}" ]]; then
         patches_checked=1
-        offer_patch_rebuild </dev/null &
+        (
+            close_guard_lock
+            offer_patch_rebuild </dev/null
+        ) &
     fi
 
     wait "$child"

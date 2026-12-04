@@ -24,6 +24,7 @@
 #   restart                 Restart Quickshell (alias: run)
 #   doctor                  Report resolved paths, active state and tooling
 #   deps [add|remove|list]  Show, install or remove optional feature packages
+#   qylock [preset]         Install, update, and select Qylock presets
 #   quickshell [action]     Install only the patched, fast-starting Quickshell
 #                           (install, the default | rebuild | restore | status)
 #   hyprset <args>          Write a Hyprland key or animation
@@ -50,6 +51,8 @@
 #       --no-restart          Leave Quickshell alone when finished
 #       --hypr                Install the fork's ~/.config/hypr files (recommended)
 #       --no-hypr             Never install them, never ask
+#       --qylock-preset <id>  Select a Qylock login/lockscreen preset
+#       --no-qylock           Skip Qylock preset setup during deployment
 #       --rebuild-quickshell  Rebuild the patched Quickshell first
 #       --build-helpers       Build the C++ helpers here and keep those builds
 #       --prebuilt-helpers    Take the repository's C++ helper binaries again
@@ -257,6 +260,9 @@ OPT_II_SUBDIR=""
 OPT_RESTART=true
 OPT_FORCE=false
 OPT_HYPR="" # "" = ask (and -y accepts), true/false = explicit
+OPT_QYLOCK=true
+OPT_QYLOCK_PRESET=""
+QYLOCK_DEFAULT_PRESET="material-you-dark"
 OPT_NATIVE="" # C++ helpers: "" = keep what each one is, source | prebuilt = explicit
 OPT_SKIP_BASE_CHECK=false
 OPT_ASCII=false
@@ -1297,16 +1303,41 @@ copy_tree() {
     ui_step "Copying"
     mkdir -p "$dst"
     if have rsync; then
-        rsync -a --exclude='.git' --exclude='.gitmodules' "$src/" "$dst/" >>"$LOG_FILE" 2>&1 || rc=$?
+        rsync -a --exclude='.git' --exclude='.gitmodules' --exclude='graphify-out' --exclude='__pycache__' --exclude='*.pyc' --exclude='.pytest_cache' "$src/" "$dst/" >>"$LOG_FILE" 2>&1 || rc=$?
     else
         cp -a "$src/." "$dst/" >>"$LOG_FILE" 2>&1 || rc=$?
-        find "$dst" -maxdepth 3 \( -name '.git' -o -name '.gitmodules' \) -exec rm -rf {} + 2>/dev/null || true
+        find "$dst" \( -name '.git' -o -name '.gitmodules' -o -name 'graphify-out' -o -name '__pycache__' -o -name '.pytest_cache' \) -exec rm -rf {} + 2>/dev/null || true
     fi
     if ((rc != 0)); then
         ui_fail "Copy failed" "exited $rc (see $(tilde "$LOG_FILE"))"
         return 1
     fi
     ui_ok "Copied" "$(tree_stats "$dst")"
+    return 0
+}
+
+# restore_git_symlinks <src_dir> <dst_dir> — turn non-symlink git 120000 stubs
+# (e.g. from exFAT checkouts) back into real symlinks in the native stage dir.
+restore_git_symlinks() {
+    local src="$1" dst="$2"
+    have git || return 0
+    local top prefix
+    top="$(git -C "$src" rev-parse --show-toplevel 2>/dev/null)" || return 0
+    prefix="$(git -C "$src" rev-parse --show-prefix 2>/dev/null || true)"
+    local meta path mode blob stage rel target out restored=0
+    while IFS=$'\t' read -r meta path; do
+        read -r mode blob stage <<<"$meta"
+        [[ "$mode" == "120000" ]] || continue
+        rel="${path#"$prefix"}"
+        [[ "$rel" != "$path" || -z "$prefix" ]] || continue
+        out="$dst/$rel"
+        [[ -e "$out" && ! -L "$out" ]] || continue
+        target="$(git -C "$top" cat-file -p "$blob" 2>/dev/null)" || continue
+        target="${target%%$'\n'*}"
+        [[ -n "$target" ]] || continue
+        rm -f "$out" && ln -sfn "$target" "$out" && restored=$((restored + 1))
+    done < <(git -C "$top" ls-files -s -- "${prefix:-.}" 2>/dev/null)
+    ((restored > 0)) && ui_verbose "restored $restored git symlinks"
     return 0
 }
 
@@ -2759,6 +2790,23 @@ quickshell_pids() {
     return 0
 }
 
+quickshell_guard_pids() {
+    local name=""
+    [[ "$TARGET_DIR" == "$QS_DIR/ii" ]] && name="ii"
+    ps -eo pid=,args= 2>/dev/null | awk -v dir="${TARGET_DIR%/}" -v name="$name" '
+        index($0, "scripts/quickshell-guard/qs-guard.sh") == 0 { next }
+        {
+            hit = 0
+            for (i = 2; i <= NF; i++) {
+                if (($i == "-c" || $i == "--config") && name != "" && $(i + 1) == name) hit = 1
+                if (($i == "-p" || $i == "--path") && ($(i + 1) == dir || $(i + 1) == dir "/" ||
+                    $(i + 1) == dir "/shell.qml")) hit = 1
+            }
+            if (hit) print $1
+        }'
+    return 0
+}
+
 pids_alive() {
     local pid
     for pid in "$@"; do
@@ -2769,9 +2817,11 @@ pids_alive() {
 
 stop_quickshell() {
     [[ "$OPT_RESTART" == true ]] || return 0
-    local -a pids
+    local -a pids guard_pids
     mapfile -t pids < <(quickshell_pids)
-    ((${#pids[@]})) || return 0
+    mapfile -t guard_pids < <(quickshell_guard_pids)
+    local initial_count=${#pids[@]}
+    ((initial_count || ${#guard_pids[@]})) || return 0
 
     # A signalled Quickshell exits without reaping the processes it spawned, so
     # each restart leaves its long-lived children — the nmcli monitor above all —
@@ -2784,7 +2834,7 @@ stop_quickshell() {
     [[ -n "$bin" ]] || { have quickshell && bin="quickshell"; }
 
     local stopped=false
-    if [[ -n "$bin" ]]; then
+    if ((${#pids[@]})) && [[ -n "$bin" ]]; then
         if [[ "$TARGET_DIR" == "$QS_DIR/ii" ]]; then
             "$bin" kill -c ii >>"$LOG_FILE" 2>&1 && stopped=true
         else
@@ -2799,17 +2849,29 @@ stop_quickshell() {
         waited=$((waited + 1))
     done
 
-    # Wedged, or too old to answer over IPC: the blunt path, which is the one
-    # that strands children, so it is only taken when it has to be. It signals
-    # the PIDs found above, never every process called qs.
+    # Re-scan after IPC shutdown in case a second orphaned instance held no IPC socket.
+    mapfile -t pids < <(quickshell_pids)
+    mapfile -t guard_pids < <(quickshell_guard_pids)
+
+    # Wedged, duplicate, or too old to answer over IPC: the blunt path stops any
+    # leftover instances and guard loops before start_quickshell spawns a new one.
     local killed=false
-    if pids_alive "${pids[@]}"; then
+    if ((${#guard_pids[@]})) && pids_alive "${guard_pids[@]}"; then
+        kill "${guard_pids[@]}" 2>/dev/null && killed=true
+    fi
+    if ((${#pids[@]})) && pids_alive "${pids[@]}"; then
         kill "${pids[@]}" 2>/dev/null && killed=true
-        [[ "$killed" == true ]] && sleep 0.5
+    fi
+    if [[ "$killed" == true ]]; then
+        waited=0
+        while (( waited < 20 )) && { pids_alive "${pids[@]}" || pids_alive "${guard_pids[@]}"; }; do
+            sleep 0.1
+            waited=$((waited + 1))
+        done
     fi
 
     local what="Quickshell instance"
-    ((${#pids[@]} > 1)) && what="${#pids[@]} Quickshell instances"
+    ((initial_count > 1)) && what="${initial_count} Quickshell instances"
     [[ "$stopped" == true || "$killed" == true ]] && ui_ok "Stopped" "$what ($(tilde "$TARGET_DIR"))"
     return 0
 }
@@ -3307,6 +3369,7 @@ apply_config() {
         fi
         ui_verbose "source: $source_dir"
         copy_tree "$source_dir" "$STAGE_DIR" || return 1
+        restore_git_symlinks "$source_dir" "$STAGE_DIR"
     else
         # Exported next to the target, on the same filesystem, so the config
         # dir moves into the stage with a rename instead of a copy.
@@ -3406,6 +3469,7 @@ apply_config() {
     # binaries, and each rebuild installs through a rename that the shell notices.
     run_helper_rebuild "$TARGET_DIR"
     offer_qt_hook "$TARGET_DIR"
+    install_qylock_step "$verb"
 
     # Applying again is still an installation experience, and switching a fork
     # introduces a potentially different shell. Only an in-place update should
@@ -3767,6 +3831,26 @@ cmd_doctor() {
         ui_frame_close
     fi
 
+    local qy_script
+    qy_script="$(qylock_script_path)"
+    if [[ -f "$qy_script" ]]; then
+        local qy_info qy_dm qy_sddm
+        qy_info="$(python3 -c '
+import json, subprocess, sys
+out = subprocess.check_output(["bash", sys.argv[1], "--status"], text=True).strip()
+d = json.loads(out)
+print(d.get("activeDm","unknown"), d.get("sddmPreset") or "unset", sep="\t")
+' "$qy_script" 2>/dev/null || true)"
+        if [[ -n "$qy_info" ]]; then
+            IFS=$'\t' read -r qy_dm qy_sddm <<<"$qy_info"
+            ui_frame_open "Qylock SDDM"
+            ui_kv "dm" "$qy_dm"
+            ui_kv "sddm preset" "$qy_sddm"
+            ui_kv "manage" "$CLI_NAME qylock"
+            ui_frame_close
+        fi
+    fi
+
     local name hstate
     if [[ -f "$TARGET_DIR/scripts/cpp-helpers.sh" ]]; then
         ui_frame_open "C++ helpers"
@@ -4058,6 +4142,106 @@ cmd_deps() {
     deps_add "$root" "$ids" || exit 1
 }
 
+#══════════════════════════════════════════════════════════════════════════════
+# Qylock (SDDM + Quickshell lockscreen presets)
+#══════════════════════════════════════════════════════════════════════════════
+
+qylock_script_path() {
+    local cand
+    for cand in \
+        "$TARGET_DIR/scripts/lock/qylock.sh" \
+        "$SCRIPT_DIR/dots/.config/quickshell/ii/scripts/lock/qylock.sh"; do
+        if [[ -f "$cand" ]]; then
+            printf '%s\n' "$cand"
+            return 0
+        fi
+    done
+    return 1
+}
+
+install_qylock_step() {
+    local verb="${1:-update}"
+    [[ "$OPT_QYLOCK" == false ]] && return 0
+
+    local script
+    script="$(qylock_script_path)" || return 0
+    chmod +x "$script" 2>/dev/null || true
+
+    ui_step "Qylock SDDM" "syncing presets"
+    if ! run_logged bash "$script" sync-repo --quiet; then
+        if [[ ! -d "$HOME/.local/share/qylock/themes" ]]; then
+            ui_warn "Could not fetch Qylock presets — run '$CLI_NAME qylock' once online."
+            return 0
+        fi
+        ui_warn "Could not pull Qylock updates; keeping cached presets."
+    fi
+
+    local status_info active_dm sddm_preset sddm_active
+    status_info="$(python3 -c '
+import json, subprocess, sys
+out = subprocess.check_output(["bash", sys.argv[1], "--status"], text=True).strip()
+d = json.loads(out)
+print(d.get("activeDm","unknown"), d.get("sddmPreset") or "", "1" if d.get("sddmQylockActive") else "0", sep="\t")
+' "$script" 2>>"$LOG_FILE" || true)"
+    IFS=$'\t' read -r active_dm sddm_preset sddm_active <<<"$status_info"
+
+    local preset="$OPT_QYLOCK_PRESET"
+    if [[ -z "$preset" ]]; then
+        local fallback="$QYLOCK_DEFAULT_PRESET"
+        [[ "$sddm_active" == "1" && -n "$sddm_preset" ]] && fallback="$sddm_preset"
+        if [[ ("$verb" == "install" || "$verb" == "qylock") && "$OPT_ASSUME_YES" != true && -r /dev/tty && -w /dev/tty ]]; then
+            preset="$(bash "$script" pick-interactive "$fallback" 2>>"$LOG_FILE" || printf '%s' "$fallback")"
+        elif [[ "$verb" == "apply" && "$sddm_active" != "1" && "$OPT_ASSUME_YES" != true && -r /dev/tty && -w /dev/tty ]]; then
+            if ui_confirm "Customize Qylock SDDM preset? (default: $fallback)"; then
+                preset="$(bash "$script" pick-interactive "$fallback" 2>>"$LOG_FILE" || printf '%s' "$fallback")"
+            else
+                preset="$fallback"
+            fi
+        else
+            preset="$fallback"
+        fi
+    fi
+
+    if [[ "$sddm_active" == "1" && "$sddm_preset" == "$preset" ]]; then
+        ui_ok "Qylock SDDM" "$preset $G_SEP active"
+        return 0
+    fi
+
+    ui_info "Qylock SDDM" "needs pkexec to install '$preset' and switch $active_dm $G_ARROW sddm"
+    local should_install_sddm=false
+    if [[ "$verb" == "qylock" || "$OPT_ASSUME_YES" == true ]]; then
+        should_install_sddm=true
+    elif ui_confirm "Install Qylock SDDM preset '$preset' and enable sddm now? (prompts pkexec)" yes; then
+        should_install_sddm=true
+    fi
+
+    if [[ "$should_install_sddm" != true ]]; then
+        ui_note "SDDM left on '$active_dm'. Finish later: pkexec bash $(tilde "$script") install-sddm $preset $USER"
+        return 0
+    fi
+
+    if ((EUID == 0)); then
+        run_logged bash "$script" install-sddm "$preset" "${USER:-}" &&
+            ui_ok "Qylock SDDM" "$preset $G_SEP active" ||
+            ui_warn "Qylock SDDM setup failed — run: bash $(tilde "$script") install-sddm $preset $USER"
+    elif have pkexec && { [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || [[ -t 0 ]]; }; then
+        if run_logged pkexec bash "$script" install-sddm "$preset" "${USER:-}"; then
+            ui_ok "Qylock SDDM" "$preset $G_SEP active"
+        else
+            ui_warn "Polkit cancelled or failed — run: pkexec bash $(tilde "$script") install-sddm $preset ${USER:-}"
+        fi
+    else
+        ui_note "No interactive session for pkexec. Run: pkexec bash $(tilde "$script") install-sddm $preset ${USER:-}"
+    fi
+}
+
+cmd_qylock() {
+    ui_banner "ii-p3drovfx" "qylock"
+    local script
+    script="$(qylock_script_path)" || ui_die "Missing Qylock helper" "scripts/lock/qylock.sh not found"
+    install_qylock_step "qylock"
+}
+
 cmd_hypr() {
     local lib="$1"
     shift
@@ -4098,6 +4282,7 @@ show_help() {
     printf '  %s%-16s%s %s\n' "$C_OK" "restart" "$C_RST" "Restart Quickshell (alias: run)"
     printf '  %s%-16s%s %s\n' "$C_OK" "doctor" "$C_RST" "Report resolved paths, state and tooling"
     printf '  %s%-16s%s %s\n' "$C_OK" "deps" "$C_RST" "Show and install optional feature packages"
+    printf '  %s%-16s%s %s\n' "$C_OK" "qylock [preset]" "$C_RST" "Install, update, and select Qylock presets"
     printf '  %s%-16s%s %s\n' "$C_OK" "quickshell [x]" "$C_RST" "Install only the fast patched Quickshell (install|rebuild|restore|status)"
     printf '  %s%-16s%s %s\n' "$C_OK" "hyprset" "$C_RST" "Write a Hyprland key/animation"
     printf '  %s%-16s%s %s\n' "$C_OK" "hyprmerge" "$C_RST" "Merge a Hyprland config into the local one"
@@ -4121,6 +4306,8 @@ show_help() {
     printf '  %s%-24s%s %s\n' "$C_STEP" "    --no-restart" "$C_RST" "Leave Quickshell alone when finished"
     printf '  %s%-24s%s %s\n' "$C_STEP" "    --hypr" "$C_RST" "Install the fork's ~/.config/hypr files (recommended)"
     printf '  %s%-24s%s %s\n' "$C_STEP" "    --no-hypr" "$C_RST" "Never install them, never ask"
+    printf '  %s%-24s%s %s\n' "$C_STEP" "    --qylock-preset <id>" "$C_RST" "Select a Qylock login/lockscreen preset"
+    printf '  %s%-24s%s %s\n' "$C_STEP" "    --no-qylock" "$C_RST" "Skip Qylock preset setup"
     printf '  %s%-24s%s %s\n' "$C_STEP" "    --rebuild-quickshell" "$C_RST" "Rebuild the patched Quickshell first"
     printf '  %s%-24s%s %s\n' "$C_STEP" "    --build-helpers" "$C_RST" "Build the C++ helpers here and keep those builds"
     printf '  %s%-24s%s %s\n' "$C_STEP" "    --prebuilt-helpers" "$C_RST" "Take the repository's C++ helper binaries again"
@@ -4290,6 +4477,15 @@ parse_args() {
                 OPT_HYPR=false
                 shift
                 ;;
+            --qylock-preset)
+                need_value "$1" "${2:-}"
+                OPT_QYLOCK_PRESET="$2"
+                shift 2
+                ;;
+            --no-qylock)
+                OPT_QYLOCK=false
+                shift
+                ;;
             --skip-base-check | --force-install)
                 OPT_SKIP_BASE_CHECK=true
                 shift
@@ -4374,7 +4570,7 @@ parse_args() {
         local first="${positional[0]}"
         case "$first" in
             apply | install | update | switch | fork | branch | list-forks | list-branches | \
-                restart | run | doctor | deps | quickshell | remove-cli | hyprset | hyprmerge | help | version | demo)
+                restart | run | doctor | deps | qylock | quickshell | remove-cli | hyprset | hyprmerge | help | version | demo)
                 COMMAND="$first"
                 positional=("${positional[@]:1}")
                 ;;
@@ -4421,6 +4617,12 @@ parse_args() {
             fi
             if [[ "$DEPS_ACTION" == add || "$DEPS_ACTION" == remove ]] && [[ -z "$DEPS_IDS" ]]; then
                 arg_error "deps $DEPS_ACTION requires feature ids (see deps --list)"
+            fi
+            ;;
+        qylock)
+            if ((${#positional[@]} > 0)); then
+                [[ -z "$OPT_QYLOCK_PRESET" ]] && OPT_QYLOCK_PRESET="${positional[0]}"
+                ((${#positional[@]} == 1)) || arg_error "Unexpected argument \"${positional[1]}\""
             fi
             ;;
         *)
@@ -4510,6 +4712,7 @@ main() {
             ;;
         doctor) cmd_doctor && ui_finish ;;
         deps) cmd_deps && ui_finish ;;
+        qylock) cmd_qylock && ui_finish ;;
         quickshell) cmd_quickshell && ui_finish ;;
         list-forks) cmd_list_forks && ui_finish ;;
         list-branches) cmd_list_branches && ui_finish ;;
