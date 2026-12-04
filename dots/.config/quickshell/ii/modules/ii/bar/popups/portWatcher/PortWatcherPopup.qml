@@ -20,6 +20,11 @@ StyledPopup {
     id: root
     popupId: "portWatcher"
 
+    ConsumerLease {
+        service: PortWatcher
+        active: root.opened
+    }
+
     stickyHover: true
     popupRadius: Appearance.rounding.large
 

@@ -953,7 +953,7 @@ Scope {
     }
     property Timer overviewWarmTimer: Timer {
         interval: 4000
-        running: !root.overviewBuilt && !IslandPolicy.quietWindowActive && !GlobalStates.screenLocked
+        running: !root.overviewBuilt && !IslandPolicy.quietWindowActive && !GlobalStates.screenLocked && !root.fullscreenHere
         onTriggered: root.overviewBuilt = true
     }
 

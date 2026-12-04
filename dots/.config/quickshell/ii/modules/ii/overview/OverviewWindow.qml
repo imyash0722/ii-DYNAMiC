@@ -381,7 +381,8 @@ Item { // Window
         ScreencopyView {
             id: windowPreview
             anchors.fill: parent
-            captureSource: (!root.previewRetryReset && root.toplevel && Config.options.overview.showWindowPreviews) ? root.toplevel : null
+            captureSource: (!root.previewRetryReset && root.toplevel && Config.options.overview.showWindowPreviews
+                && (root.visible || windowPreview.hasContent)) ? root.toplevel : null
             // Respect the configured capture mode. The transition layer uses the
             // same setting, so a live overview never silently becomes frozen just
             // because the background animation is active.

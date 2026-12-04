@@ -32,11 +32,17 @@ Singleton {
     property var _knownExposed: ({})
     property bool _hasExposedBaseline: false
 
+    property int consumerRequests: 0
     readonly property var _cfg: Config.options?.bar?.portWatcher ?? null
 
     readonly property bool enabled: root._cfg?.enabled ?? true
+    readonly property bool _active: root.enabled && root.consumerRequests > 0
     readonly property bool autoRefresh: root._cfg?.autoRefresh ?? true
     readonly property int refreshInterval: Math.max(2000, root._cfg?.refreshInterval ?? 5000)
+
+    function requestConsumer(on: bool): void {
+        consumerRequests = Math.max(0, consumerRequests + (on ? 1 : -1));
+    }
 
     // ── Filtering ────────────────────────────────────────────────────────────
     function _parseSpec(text: string): var {
@@ -251,10 +257,17 @@ Singleton {
         root._hasExposedBaseline = true;
     }
 
-    onEnabledChanged: {
-        if (root.enabled) {
+    on_ActiveChanged: {
+        if (root._active) {
             root.refresh();
         } else {
+            scanProcess.running = false;
+            root.refreshing = false;
+        }
+    }
+
+    onEnabledChanged: {
+        if (!root.enabled) {
             scanProcess.running = false;
             root.refreshing = false;
             root.truncated = false;
@@ -265,7 +278,7 @@ Singleton {
     }
 
     Component.onCompleted: {
-        if (root.enabled)
+        if (root._active)
             root.refresh();
     }
 
@@ -273,7 +286,7 @@ Singleton {
         id: refreshTimer
         interval: root.refreshInterval
         repeat: true
-        running: root.enabled && root.autoRefresh
+        running: root._active && root.autoRefresh
         onTriggered: root.refresh()
     }
 

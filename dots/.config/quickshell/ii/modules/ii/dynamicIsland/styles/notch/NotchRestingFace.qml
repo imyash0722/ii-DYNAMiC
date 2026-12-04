@@ -396,6 +396,11 @@ Item {
                 && (MprisController.activePlayer?.isPlaying ?? false)
                 ? CavaService.visualizerPoints : []
 
+            ConsumerLease {
+                service: CavaService
+                active: vizSlot.present && visualizer.visible && (MprisController.activePlayer?.isPlaying ?? false)
+            }
+
             Repeater {
                 model: visualizer.barCount
                 delegate: Rectangle {

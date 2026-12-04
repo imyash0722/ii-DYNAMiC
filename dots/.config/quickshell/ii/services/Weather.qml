@@ -53,6 +53,7 @@ Singleton {
     }
 
     onRefreshFailed: reason => {
+        root._fetchInFlight = false;
         if (!root.manualRefreshPending) return;
         root.manualRefreshPending = false;
         manualRefreshTimeout.stop();
@@ -66,7 +67,10 @@ Singleton {
         id: manualRefreshTimeout
         interval: 20000
         repeat: false
-        onTriggered: root.manualRefreshPending = false
+        onTriggered: {
+            root.manualRefreshPending = false;
+            root._fetchInFlight = false;
+        }
     }
 
     function notifyRefreshed() {
@@ -301,21 +305,26 @@ Singleton {
         }
         root.hourlyData = hourlyList;
         root.forecastLoading = false;
+        root._fetchInFlight = false;
         root.dataRefreshed();
     }
 
     property double lastFetchTimestamp: 0
+    property bool _fetchInFlight: false
 
     function getData(force = false) {
         const now = Date.now();
         if (!force && (now - lastFetchTimestamp < 60000)) { // 1 minute rate limit
             return;
         }
+        if (root._fetchInFlight)
+            return;
         lastFetchTimestamp = now;
         root.lastFetchedKey = root.fetchKey;
 
         if (root.gpsActive) {
             if (root.location.valid) {
+                root._fetchInFlight = true;
                 // If GPS is active and we already have valid coordinates and city name
                 if (root.location.city && root.location.city !== "" && root.location.city !== "Current Location" && root.location.city !== "City") {
                     fetchWeather(root.location.lat, root.location.lon, root.location.city);
@@ -326,14 +335,17 @@ Singleton {
                         fetchWeather(root.location.lat, root.location.lon, resolvedCity);
                     });
                 }
-            } else {
+            } else if (!positionSource.active) {
+                root._fetchInFlight = true;
                 positionSource.start();
                 fallbackTimer.restart();
             }
         } else if (root.city !== "") {
+            root._fetchInFlight = true;
             // If manual city is set and GPS is off, use geocoding
             fetchCoordinates(root.city);
         } else {
+            root._fetchInFlight = true;
             // Fallback to IP location
             fetchIpLocation();
         }
@@ -499,11 +511,13 @@ Singleton {
                     } catch (e) {
                         console.error("[WeatherService] Failed to parse weather:", e);
                         root.forecastLoading = false;
+                        root._fetchInFlight = false;
                         root.refreshFailed(`weather parse: ${e}`);
                     }
                 } else {
                     console.error("[WeatherService] Weather API error:", xhr.status);
                     root.forecastLoading = false;
+                    root._fetchInFlight = false;
                     root.refreshFailed(`weather HTTP ${xhr.status}`);
                 }
             }
@@ -514,6 +528,8 @@ Singleton {
 
     Component.onCompleted: {
         if (root.gpsActive) {
+            root.lastFetchedKey = root.fetchKey;
+            root._fetchInFlight = true;
             console.info("[WeatherService] Starting the GPS service.");
             positionSource.start();
             fallbackTimer.start();
