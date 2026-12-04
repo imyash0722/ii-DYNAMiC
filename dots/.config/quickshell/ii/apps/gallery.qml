@@ -471,7 +471,7 @@ ApplicationWindow {
                                     anchors.centerIn: parent
                                     width: 30
                                     height: 30
-                                    source: Qt.resolvedUrl("../assets/icons/ii-gallery-symbolic.svg")
+                                    source: `file://${Quickshell.shellPath("assets/icons/ii-gallery-symbolic.svg")}`
                                     sourceSize: Qt.size(96, 96)
                                     fillMode: Image.PreserveAspectFit
                                     smooth: true

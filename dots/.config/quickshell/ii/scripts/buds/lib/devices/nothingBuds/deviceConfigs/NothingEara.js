@@ -1,7 +1,7 @@
 'use strict';
 
 export default {
-    modelId: 'B183',
+    modelId: 'B162',
     name: 'Nothing Ear (a)',
     pattern: /^.*Nothing Ear \(a\)$/,
 

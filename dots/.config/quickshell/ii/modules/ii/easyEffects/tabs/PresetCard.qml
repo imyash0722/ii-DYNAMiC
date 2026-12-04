@@ -195,7 +195,7 @@ Rectangle {
 
             ResponseCurve {
                 anchors.fill: parent
-                visible: root.info.hasEqualizer
+                visible: Boolean(root.info?.hasEqualizer)
                 lineWidth: EasyEffectsStyle.gapTiny - 0.5
                 fill: false
                 range: root.curveRange

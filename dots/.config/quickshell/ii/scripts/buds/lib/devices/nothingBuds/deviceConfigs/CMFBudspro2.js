@@ -1,7 +1,7 @@
 'use strict';
 /* eslint-disable max-len */
 export default {
-    modelId: 'B187',
+    modelId: 'B172',
     name: 'CMF Buds Pro 2',
     pattern: /^.*CMF Buds Pro 2$/,
 

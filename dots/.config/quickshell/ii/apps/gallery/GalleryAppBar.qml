@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Layouts
 import QtQuick.Controls
 import QtQuick.Effects
+import Quickshell
 import qs.modules.common
 import qs.modules.common.widgets
 import qs.services
@@ -78,7 +79,7 @@ Item {
                         anchors.centerIn: parent
                         width: 24
                         height: 24
-                        source: Qt.resolvedUrl("../../assets/icons/ii-gallery-symbolic.svg")
+                        source: `file://${Quickshell.shellPath("assets/icons/ii-gallery-symbolic.svg")}`
                         sourceSize: Qt.size(64, 64)
                         fillMode: Image.PreserveAspectFit
                         smooth: true

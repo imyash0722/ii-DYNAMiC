@@ -44,7 +44,7 @@ ApplicationWindow {
     property string activeMode: "week"
     property bool viewInitialised: false
     property bool settingsOpen: false
-    readonly property bool authBannerDismissed: Persistent.states.cheatsheet.authBannerDismissed
+    readonly property bool authBannerDismissed: Boolean(Persistent.states.cheatsheet?.authBannerDismissed)
     property bool ctrlPressed: false
     readonly property bool hintsVisible: root.ctrlPressed && root.active
 
