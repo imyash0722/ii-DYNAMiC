@@ -177,8 +177,8 @@ MediaWidgetBase {
                         sourceSize.width: root.artSize * 2
                         sourceSize.height: root.artSize * 2
 
-                        // Not "=== Ready": a scale change reloads the image, and dropping the layer then segfaults Qt.
-                        layer.enabled: visible && status !== Image.Null
+                        // Keep layer active across DPR reloads: toggling on status or visible deletes OpacityMask mid-traversal (Qt 6.12 UAF).
+                        layer.enabled: root.artSource !== ""
                         layer.effect: OpacityMask {
                             maskSource: MaterialShape {
                                 width: artSlot.width

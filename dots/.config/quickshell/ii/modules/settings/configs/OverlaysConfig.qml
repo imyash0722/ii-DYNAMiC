@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell
 import Quickshell.Io
-import "../../.."
+import qs
 import qs.modules.common
 import qs.modules.common.functions
 import qs.modules.common.widgets
@@ -34,10 +34,15 @@ Item {
     property bool galleryDefaultBusy: false
     property int fmBrandingRev: 0
     property int galleryBrandingRev: 0
+    property int shellAppsBrandingRev: 0
     readonly property string fmBrandingScript: `${FileUtils.trimFileProtocol(Directories.scriptPath)}/filemanager/render_branding.py`
     readonly property string fmGeneratedLogoPath: `${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-filemanager.png`
     readonly property string galleryBrandingScript: `${FileUtils.trimFileProtocol(Directories.scriptPath)}/gallery/render_icon.py`
     readonly property string galleryGeneratedLogoPath: `${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-gallery.png`
+    readonly property string shellAppsBrandingScript: `${FileUtils.trimFileProtocol(Directories.scriptPath)}/apps/render_app_icons.py`
+    readonly property string calendarGeneratedLogoPath: `${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-calendar.png`
+    readonly property string emailGeneratedLogoPath: `${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-email.png`
+    readonly property string notesGeneratedLogoPath: `${FileUtils.trimFileProtocol(Directories.state)}/user/generated/apps/ii-notes.png`
     readonly property string galleryDefaultScript: `${FileUtils.trimFileProtocol(Directories.scriptPath)}/gallery/set_default_viewer.sh`
 
     function refreshFileManagerBranding() {
@@ -45,6 +50,8 @@ Item {
             fmBrandingProc.running = true;
         if (!galleryBrandingProc.running)
             galleryBrandingProc.running = true;
+        if (!shellAppsBrandingProc.running)
+            shellAppsBrandingProc.running = true;
     }
 
     Timer {
@@ -76,6 +83,16 @@ Item {
         onExited: (code, status) => {
             if (code === 0)
                 overlaysConfigRoot.galleryBrandingRev += 1;
+        }
+    }
+
+    Process {
+        id: shellAppsBrandingProc
+        running: true
+        command: ["python3", overlaysConfigRoot.shellAppsBrandingScript]
+        onExited: (code, status) => {
+            if (code === 0)
+                overlaysConfigRoot.shellAppsBrandingRev += 1;
         }
     }
 
@@ -172,13 +189,57 @@ Item {
                 height: shelf.cardHeight
                 accent: "primary"
                 symbol: "note_stack"
+                customLogoSource: `file://${overlaysConfigRoot.notesGeneratedLogoPath}?r=${overlaysConfigRoot.shellAppsBrandingRev}`
+                customLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-notes.svg")}`
                 shape: MaterialShape.Shape.Cookie9Sided
                 title: Translation.tr("Notes")
-                summary: Translation.tr("Markdown notes, drawings and cloud backup. Editor and paper options are inside the app.")
-                keys: ["Super", "Alt", "N"]
+                summary: Translation.tr("Markdown notes, drawings, AI and cloud backup. Runs in its own process and frees all RAM on close; widgets and services stay active in the shell.")
+                keys: {
+                    const bind = HyprlandBinds.effective.find(row => row.kind === "bind"
+                        && (String(row.action ?? "").includes("quickshell:notesOpen")
+                            || String(row.action ?? "").includes("quickshell:notesToggle")));
+                    if (!bind)
+                        return [];
+                    const mods = Array.from(bind.mods ?? []).map(m => m.charAt(0) + m.slice(1).toLowerCase());
+                    return mods.concat([String(bind.key ?? "").toUpperCase()]).filter(Boolean);
+                }
                 checked: Config.options.notes?.enable ?? true
                 onToggled: value => { if (Config.ready && Config.options.notes) Config.options.notes.enable = value; }
                 onOpenRequested: GlobalStates.openNotes()
+
+                ColorsChip {
+                    readonly property bool isFloating: Config.options.notes?.openFloating ?? true
+                    symbol: isFloating ? "picture_in_picture_alt" : "grid_view"
+                    label: isFloating ? Translation.tr("Floating") : Translation.tr("Tiling")
+                    chosen: isFloating
+                    colContent: notesCard.colOnPlate
+                    colChosen: notesCard.colStrong
+                    colOnChosen: notesCard.colOnStrong
+                    onClicked: {
+                        if (Config.ready && Config.options.notes)
+                            Config.options.notes.openFloating = !isFloating;
+                    }
+                    StyledToolTip {
+                        text: Translation.tr("Toggle whether Notes opens as a centered floating window or tiled.")
+                    }
+                }
+
+                ColorsChip {
+                    readonly property bool hasShortcut: notesCard.keys.length > 0
+                    symbol: "keyboard"
+                    label: hasShortcut ? Translation.tr("Shortcut") : Translation.tr("Set shortcut")
+                    chosen: hasShortcut
+                    colContent: notesCard.colOnPlate
+                    colChosen: notesCard.colStrong
+                    colOnChosen: notesCard.colOnStrong
+                    onClicked: {
+                        HyprlandGui.openTab("shortcuts");
+                        GlobalStates.openSettingsPage("hyprland");
+                    }
+                    StyledToolTip {
+                        text: Translation.tr("Open Hyprland Shortcuts to enable or edit the Notes keybind.")
+                    }
+                }
             }
 
             AppCard {
@@ -369,6 +430,8 @@ Item {
                 height: shelf.cardHeight
                 accent: "primary"
                 symbol: "mail"
+                customLogoSource: `file://${overlaysConfigRoot.emailGeneratedLogoPath}?r=${overlaysConfigRoot.shellAppsBrandingRev}`
+                customLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-email.svg")}`
                 shape: MaterialShape.Shape.Flower
                 title: Translation.tr("Email")
                 summary: EmailService.authenticated
@@ -430,6 +493,8 @@ Item {
                 height: shelf.cardHeight
                 accent: "secondary"
                 symbol: "calendar_month"
+                customLogoSource: `file://${overlaysConfigRoot.calendarGeneratedLogoPath}?r=${overlaysConfigRoot.shellAppsBrandingRev}`
+                customLogoFallback: `file://${Quickshell.shellPath("assets/icons/ii-calendar.svg")}`
                 shape: MaterialShape.Shape.Cookie12Sided
                 title: Translation.tr("Calendar")
                 summary: CalendarService.khalAvailable
@@ -524,7 +589,7 @@ Item {
                             Config.options.galleryApp.openFloating = !isFloating;
                     }
                     StyledToolTip {
-                        text: Translation.tr("Toggle whether Gallery opens as a centered floating window (1240×780) or tiled.")
+                        text: Translation.tr("Toggle whether Gallery opens as a centered floating window or tiled.")
                     }
                 }
 
@@ -604,7 +669,7 @@ Item {
                             Config.options.fileManagerApp.openFloating = !isFloating;
                     }
                     StyledToolTip {
-                        text: Translation.tr("Toggle whether File Manager opens as a centered floating window (1440×860) or tiled.")
+                        text: Translation.tr("Toggle whether File Manager opens as a centered floating window or tiled.")
                     }
                 }
 

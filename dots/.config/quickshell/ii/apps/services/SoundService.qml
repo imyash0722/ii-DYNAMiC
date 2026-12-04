@@ -1,10 +1,13 @@
 pragma Singleton
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import Quickshell
 import qs.modules.common
 
 /**
- * Slim SoundService for standalone apps (audio previews without keeping QtMultimedia resident).
+ * Slim SoundService for standalone apps: supports file and theme sound previews
+ * without scanning system sound themes or keeping QtMultimedia resident.
  */
 Singleton {
     id: root
@@ -17,12 +20,12 @@ Singleton {
             return;
         Quickshell.execDetached([
             "sh", "-c",
-            "command -v pw-play >/dev/null 2>&1 && exec pw-play \"$1\"; command -v paplay >/dev/null 2>&1 && exec paplay \"$1\"",
+            'command -v pw-play >/dev/null 2>&1 && exec pw-play "$1"; command -v paplay >/dev/null 2>&1 && exec paplay "$1"',
             "--", clean
         ]);
     }
 
-    function previewFile(path: string): void {
+    function previewFile(path): void {
         root._playPath(path);
     }
 
@@ -41,7 +44,7 @@ Singleton {
             return;
         Quickshell.execDetached([
             "sh", "-c",
-            "for p in \"$@\"; do [ -r \"$p\" ] && { command -v pw-play >/dev/null 2>&1 && exec pw-play \"$p\"; command -v paplay >/dev/null 2>&1 && exec paplay \"$p\"; break; }; done",
+            'for p in "$@"; do [ -r "$p" ] && { command -v pw-play >/dev/null 2>&1 && exec pw-play "$p"; command -v paplay >/dev/null 2>&1 && exec paplay "$p"; break; }; done',
             "--", ...candidates
         ]);
     }

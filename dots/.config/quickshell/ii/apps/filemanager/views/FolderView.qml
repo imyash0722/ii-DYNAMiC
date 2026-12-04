@@ -149,6 +149,9 @@ FocusScope {
     readonly property var selList: pane?.sel ?? []
 
     property var rawItems: []
+    property var _dirItemsCache: []
+    property string _dirItemsLoc: ""
+    property bool _dirItemsHidden: false
     property var dirInfo: null
     property bool loading: false
     property int _loadToken: 0
@@ -300,15 +303,16 @@ FocusScope {
         const keepScroll = !!preserveScroll;
         const savedY = keepScroll ? (root.viewMode === "grid" ? fileGrid.contentY : fileList.contentY) : 0;
         const token = ++root._loadToken;
-        root.loading = true;
-        if (!keepScroll)
-            root.rawItems = [];
-        FileManagerService.cancelPendingThumbs();
         const target = root.loc;
         const q = root.searchQuery;
         const hidden = root.store?.showHidden ?? false;
+        const isSearch = q.length > 0 && root.canWrite;
+        root.loading = true;
+        if (!keepScroll && !isSearch)
+            root.rawItems = [];
+        FileManagerService.cancelPendingThumbs();
 
-        if (q.length > 0 && root.canWrite) {
+        if (isSearch) {
             FileManagerService.searchDir(target, q, hidden, 200, res => {
                 if (token !== root._loadToken)
                     return;
@@ -420,7 +424,11 @@ FocusScope {
             if (res && res.ok) {
                 root.loadError = "";
                 root.dirInfo = res.dir || null;
-                root.rawItems = Array.isArray(res.items) ? res.items : [];
+                const loadedItems = Array.isArray(res.items) ? res.items : [];
+                root._dirItemsCache = loadedItems;
+                root._dirItemsLoc = target;
+                root._dirItemsHidden = hidden;
+                root.rawItems = loadedItems;
                 if (keepScroll) root._restoreScroll(savedY);
                 FileManagerService.requestThumbs(root.rawItems);
                 root.applyPendingReveal();
@@ -469,13 +477,44 @@ FocusScope {
 
     Timer {
         id: searchDebounce
-        interval: 180
+        interval: 55
         repeat: false
         onTriggered: root.reload()
     }
 
-    onLocChanged: root.reload()
-    onSearchQueryChanged: searchDebounce.restart()
+    onLocChanged: {
+        searchDebounce.stop();
+        FileManagerService.cancelSearch();
+        root.reload();
+    }
+    onSearchQueryChanged: {
+        const q = root.searchQuery;
+        const hidden = root.store?.showHidden ?? false;
+        if (q.length === 0) {
+            searchDebounce.stop();
+            FileManagerService.cancelSearch();
+            if (root.canWrite && root._dirItemsLoc === root.loc && root._dirItemsHidden === hidden) {
+                ++root._loadToken;
+                root.loading = false;
+                root.rawItems = root._dirItemsCache;
+                return;
+            }
+            root.reload();
+            return;
+        }
+        if (root.canWrite && root._dirItemsLoc === root.loc && root._dirItemsCache.length > 0) {
+            const ql = q.toLowerCase();
+            const instant = [];
+            const src = root._dirItemsCache;
+            for (let i = 0; i < src.length; i++) {
+                if (String(src[i]?.name ?? "").toLowerCase().indexOf(ql) >= 0)
+                    instant.push(src[i]);
+            }
+            if (instant.length > 0)
+                root.rawItems = instant;
+        }
+        searchDebounce.restart();
+    }
     onVisibleItemsChanged: {
         if (root.active && root.store)
             root.store.activeItems = root.visibleItems;
@@ -939,6 +978,9 @@ FocusScope {
             || lowerName.endsWith(".zst") || lowerName.endsWith(".lz4")
         );
         const g1 = [{ icon: "open_in_new", label: Translation.tr("Open"), shortcut: "Enter", onClick: () => root.openItem(item) }];
+        if (!isDir) {
+            g1.push({ icon: "apps", label: Translation.tr("Open with…"), onClick: () => root.store.openOpenWith(item, ids) });
+        }
         if (isDir) {
             g1.push({ icon: "tab", label: Translation.tr("Open in new tab"), onClick: () => root.store.newTab(item.path) });
             if (root.split && root.otherIndex >= 0)
@@ -1487,8 +1529,11 @@ FocusScope {
                 actionIcon: root.isPermissionDenied ? "admin_panel_settings" : "create_new_folder"
                 onActionTriggered: {
                     if (root.isPermissionDenied) {
-                        Quickshell.execDetached(["sh", "-c", "pkexec sh -c 'ls -la \"$1\"' _ \"$1\" || true", "sh", root.loc]);
-                        root.store.showToast(Translation.tr("Elevated check requested via Polkit"), "admin_panel_settings", "", null);
+                        FileManagerService.openTerminalWithCommand(
+                            FileUtils.trimFileProtocol(Directories.home),
+                            `pkexec sh -c 'cd "$1" && exec "\${SHELL:-/bin/sh}"' _ '${root.loc.replace(/'/g, "'\\''")}'`
+                        );
+                        root.store.showToast(Translation.tr("Elevated terminal requested via Polkit"), "admin_panel_settings", "", null);
                     } else {
                         root.createNewFolder();
                     }

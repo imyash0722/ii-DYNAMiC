@@ -20,9 +20,24 @@ Singleton {
     property bool islandDashboardOpen: false
     property bool modesOpen: false
     property bool notesAppOpen: false
+    property string notesAppPendingNote: ""
     property bool notesOpen: false
     property string timetableRequestedDate: ""
     property int timetableNavigationRequest: 0
+    property string reminderToOpen: ""
+
+    function openTimetableAt(dateStr = ""): void {
+        const cleanDate = String(dateStr ?? "").trim();
+        const entry = Quickshell.shellPath("calendar.qml");
+        const args = cleanDate.length > 0
+            ? [entry, cleanDate]
+            : [entry, ""];
+        Quickshell.execDetached([
+            "bash", "-c",
+            "ENTRY=\"$1\"; DATE=\"$2\"; if [ -n \"$DATE\" ]; then qs -c ii ipc call calendar openDate \"$DATE\" >/dev/null 2>&1 || qs -p \"$ENTRY\" ipc call calendar openDate \"$DATE\" >/dev/null 2>&1 || II_CALENDAR_INITIAL_DATE=\"$DATE\" II_CALENDAR_INITIAL_MODE=month setsid -f qs -p \"$ENTRY\" >/dev/null 2>&1 </dev/null; else qs -c ii ipc call calendar open >/dev/null 2>&1 || qs -p \"$ENTRY\" ipc call calendar open \"\" >/dev/null 2>&1 || setsid -f qs -p \"$ENTRY\" >/dev/null 2>&1 </dev/null; fi",
+            "--", args[0], args[1]
+        ]);
+    }
     property bool osdVolumeOpen: false
     // Standalone app windows are always an active interactive surface, so StyledToolTip works on buttons.
     property bool overlayOpen: true

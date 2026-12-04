@@ -190,6 +190,7 @@ Singleton {
             ],
             "aliases": ["Overlays & OSD", "System Overlays", "Media overlay", "Game overlay", "Performance HUD", "FPS counter", "MangoHud", "RivaTuner",
                 "OSD", "On-screen display", "On-screen keyboard", "Notes app", "Clock app", "EasyEffects app", "Live draw",
+                "Email", "Email app", "Calendar", "Calendar app", "Timetable", "Gallery", "Gallery app", "File Manager", "Files",
                 "App Usage", "Usage stats", "Screen time", "Digital wellbeing", "Sampler",
                 "Modes & Routines", "Modes", "Routines", "Automation", "Focus mode"]
         },

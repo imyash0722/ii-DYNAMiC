@@ -242,10 +242,10 @@ Item {
         delegate: Item {
             id: tagShortcut
             required property int index
-            readonly property string tagValue: ([""].concat(root.allTags))[tagShortcut.index]
+            readonly property string tagValue: ([""].concat(root.allTags))[tagShortcut.index] ?? ""
             readonly property var shiftedDigits: ["&", "é", "\"", "'", "(", "-", "è", "_", "ç"]
             Shortcut {
-                enabled: root.pageKeysEnabled && tagShortcut.tagValue !== undefined
+                enabled: root.pageKeysEnabled && tagShortcut.index <= root.allTags.length
                 sequences: ["Alt+" + (tagShortcut.index + 1), "Alt+" + tagShortcut.shiftedDigits[tagShortcut.index]]
                 onActivated: root.activeTag = tagShortcut.tagValue === "" ? "" : (root.activeTag === tagShortcut.tagValue ? "" : tagShortcut.tagValue)
             }

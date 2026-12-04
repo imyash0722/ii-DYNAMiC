@@ -942,8 +942,8 @@ Item {
                             visible: false
                         }
 
-                        // Not "=== Ready": a scale change reloads the image, and dropping the layer then segfaults Qt.
-                        layer.enabled: vertArtImg.visible && vertArtImg.status !== Image.Null
+                        // Keep layer active across DPR reloads: vertArtImg.visible depends on status === Image.Ready.
+                        layer.enabled: root.effectiveArtSource !== ""
                         layer.effect: OpacityMask {
                             maskSource: vertArtMask
                         }

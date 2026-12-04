@@ -23,8 +23,119 @@ Singleton {
         alarms: [],
         alarmState: { missed: [], lastCheck: 0 },
         bedtime: { nights: [], intrusiveMark: "", snoozeCount: 0, snoozedUntil: 0 },
-        clockApp: { width: 1040, height: 760, tab: "alarms", railExpanded: true }
+        clockApp: { width: 1040, height: 760, tab: "alarms", railExpanded: true },
+        notes: {
+            width: 1500,
+            height: 940,
+            noteId: "",
+            scope: "all",
+            railWidth: 300,
+            listWidth: 360,
+            railExpanded: true,
+            linkPreviews: true,
+            aiCustomStyles: [],
+            driveBackup: false,
+            lockDigest: "",
+            lockSalt: "",
+            viewMode: "comfortable"
+        },
+        cheatsheet: {
+            timetableView: "month",
+            timetableShowUpcoming: true,
+            timetableMonthDensity: "compact",
+            timetableCollapseRecurring: true,
+            timetableCollapsedUpcomingGroups: [],
+            timetableSlotHeight: 168,
+            timetableSlotHeightVersion: 0,
+            timetableNotified: [],
+            timetableSnoozes: [],
+            timetableGmailIcsImports: [],
+            timetableOutlookIcsImports: [],
+            authBannerDismissed: false
+        },
+        overlay: {
+            notes: { tabIndex: 0 }
+        }
     })
+
+    function _ensureDefaults(target, defaults) {
+        if (!target || typeof target !== "object")
+            return Object.assign({}, defaults);
+        for (const key of Object.keys(defaults)) {
+            const defVal = defaults[key];
+            if (target[key] === undefined) {
+                target[key] = Array.isArray(defVal) ? defVal.slice()
+                    : (defVal && typeof defVal === "object" ? Object.assign({}, defVal) : defVal);
+            } else if (defVal && typeof defVal === "object" && !Array.isArray(defVal)) {
+                target[key] = root._ensureDefaults(target[key], defVal);
+            }
+        }
+        return target;
+    }
+
+    function _defaultNotesState() {
+        return {
+            width: 1500,
+            height: 940,
+            noteId: "",
+            scope: "all",
+            railWidth: 300,
+            listWidth: 360,
+            railExpanded: true,
+            linkPreviews: true,
+            aiCustomStyles: [],
+            driveBackup: false,
+            lockDigest: "",
+            lockSalt: "",
+            viewMode: "comfortable"
+        };
+    }
+
+    property var _pendingNotesState: ({})
+
+    function setNotesState(key: string, value): void {
+        const clean = String(key ?? "").trim();
+        if (!clean)
+            return;
+        const nextStates = Object.assign({}, root.states);
+        const nextNotes = Object.assign({}, root._defaultNotesState(), nextStates.notes || {});
+        nextNotes[clean] = value;
+        nextStates.notes = nextNotes;
+        root.states = nextStates;
+
+        if (clean === "railWidth" || clean === "listWidth" || clean === "width" || clean === "height") {
+            const pending = Object.assign({}, root._pendingNotesState);
+            pending[clean] = value;
+            root._pendingNotesState = pending;
+            notesStateDebounce.restart();
+            return;
+        }
+        Quickshell.execDetached([
+            "qs", "-c", "ii", "ipc", "call", "notes", "setState",
+            clean, JSON.stringify(value)
+        ]);
+    }
+
+    function flushNotesState(): void {
+        notesStateDebounce.stop();
+        const pending = root._pendingNotesState;
+        root._pendingNotesState = ({});
+        for (const key in pending) {
+            if (Object.prototype.hasOwnProperty.call(pending, key)) {
+                Quickshell.execDetached([
+                    "qs", "-c", "ii", "ipc", "call", "notes", "setState",
+                    key, JSON.stringify(pending[key])
+                ]);
+            }
+        }
+    }
+
+    Timer {
+        id: notesStateDebounce
+        interval: 250
+        repeat: false
+        onTriggered: root.flushNotesState()
+    }
 
     function load(content: string): void {
         if (!content || !content.trim())
@@ -32,7 +143,7 @@ Singleton {
         try {
             const parsed = JSON.parse(content);
             if (parsed && typeof parsed === "object") {
-                const next = Object.assign({}, root.states, parsed);
+                let next = Object.assign({}, root.states, parsed);
                 if (!next.timer) next.timer = root.states.timer;
                 if (!next.timer.countdowns) next.timer.countdowns = [];
                 if (!next.timer.stopwatch) next.timer.stopwatch = { running: false, start: 0, laps: [] };
@@ -41,6 +152,8 @@ Singleton {
                 if (!next.alarmState) next.alarmState = { missed: [], lastCheck: 0 };
                 if (!next.bedtime) next.bedtime = { nights: [], intrusiveMark: "", snoozeCount: 0, snoozedUntil: 0 };
                 if (!next.clockApp) next.clockApp = { width: 1040, height: 760, tab: "alarms", railExpanded: true };
+                next.notes = Object.assign({}, root._defaultNotesState(), next.notes || {});
+                next = root._ensureDefaults(next, root.states);
                 root.states = next;
                 root.ready = true;
             }

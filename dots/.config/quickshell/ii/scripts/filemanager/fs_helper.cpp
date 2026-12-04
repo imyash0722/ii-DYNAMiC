@@ -27,10 +27,12 @@
 #include <cctype>
 #include <cerrno>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <deque>
 #include <dirent.h>
 #include <fcntl.h>
 #include <filesystem>
@@ -536,47 +538,169 @@ static int cmd_list(const std::string &raw_path, bool show_hidden) {
     return 0;
 }
 
+static inline bool icontains_cstr(const char *hay, const char *needle_lower, size_t nlen) {
+    if (nlen == 0) return true;
+    const unsigned char first = static_cast<unsigned char>(needle_lower[0]);
+    for (const char *p = hay; *p != '\0'; ++p) {
+        unsigned char c = static_cast<unsigned char>(*p);
+        if (c >= 'A' && c <= 'Z') c = static_cast<unsigned char>(c + 32);
+        if (c != first) continue;
+        size_t i = 1;
+        for (; i < nlen; ++i) {
+            unsigned char hc = static_cast<unsigned char>(p[i]);
+            if (hc == '\0') return false;
+            if (hc >= 'A' && hc <= 'Z') hc = static_cast<unsigned char>(hc + 32);
+            if (hc != static_cast<unsigned char>(needle_lower[i])) break;
+        }
+        if (i == nlen) return true;
+    }
+    return false;
+}
+
+static inline bool should_skip_search_dir(const char *nm, bool is_root_slash) {
+    if (is_root_slash) {
+        if (std::strcmp(nm, "proc") == 0 || std::strcmp(nm, "sys") == 0 ||
+            std::strcmp(nm, "dev") == 0 || std::strcmp(nm, "run") == 0)
+            return true;
+    }
+    return std::strcmp(nm, ".git") == 0 ||
+           std::strcmp(nm, "node_modules") == 0 ||
+           std::strcmp(nm, "__pycache__") == 0 ||
+           std::strcmp(nm, ".cache") == 0 ||
+           std::strcmp(nm, ".cargo") == 0 ||
+           std::strcmp(nm, ".rustup") == 0 ||
+           std::strcmp(nm, ".npm") == 0 ||
+           std::strcmp(nm, ".venv") == 0 ||
+           std::strcmp(nm, "venv") == 0 ||
+           std::strcmp(nm, "target") == 0;
+}
+
 static int cmd_search(const std::string &raw_root, const std::string &query, bool show_hidden, int limit) {
     std::string root = expand_path(raw_root);
     std::string q = to_lower(query);
-    if (q.empty()) {
+    if (q.empty() || limit <= 0) {
         std::cout << "{\"ok\":true,\"backend\":\"cpp\",\"items\":[]}\n";
         return 0;
     }
+    const char *qptr = q.c_str();
+    const size_t qlen = q.size();
     auto t0 = std::chrono::steady_clock::now();
-    std::vector<std::string> items;
-    std::vector<std::string> stack = {root};
-    int visited = 0;
 
-    while (!stack.empty() && static_cast<int>(items.size()) < limit) {
-        if (++visited % 256 == 0) {
-            auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
-            if (ms > 4500) break;
-        }
-        std::string cur = std::move(stack.back());
-        stack.pop_back();
-        DIR *d = opendir(cur.c_str());
-        if (!d) continue;
-        struct dirent *ent;
-        while ((ent = readdir(d)) != nullptr) {
-            const char *nm = ent->d_name;
-            if (nm[0] == '.' && (nm[1] == '\0' || (nm[1] == '.' && nm[2] == '\0'))) continue;
-            if (!show_hidden && nm[0] == '.') continue;
-            std::string name(nm);
-            if (name == ".git" || name == "node_modules" || name == "__pycache__") continue;
-            std::string full = (cur == "/" ? "" : cur) + "/" + name;
-            struct stat lst {};
-            if (lstat(full.c_str(), &lst) != 0) continue;
-            bool is_sym = S_ISLNK(lst.st_mode);
-            bool is_dir = S_ISDIR(lst.st_mode);
-            if (to_lower(name).find(q) != std::string::npos) {
-                items.push_back(serialize_item(full, name, lst, lst, is_dir, is_sym, show_hidden, false));
-                if (static_cast<int>(items.size()) >= limit) break;
+    std::deque<std::string> queue;
+    queue.push_back(root);
+    std::mutex q_mtx;
+    std::condition_variable q_cv;
+    int active_workers = 0;
+
+    std::mutex res_mtx;
+    std::vector<std::string> items;
+    items.reserve(static_cast<size_t>(std::min(limit, 256)));
+    std::atomic<int> found_count{0};
+    std::atomic<int> dirs_visited{0};
+    std::atomic<bool> stop{false};
+
+    unsigned int hw = std::thread::hardware_concurrency();
+    int num_threads = static_cast<int>(std::min(8u, std::max(2u, hw > 0 ? hw : 4u)));
+
+    auto worker = [&]() {
+        std::vector<std::string> local_dirs;
+        local_dirs.reserve(32);
+        while (!stop.load(std::memory_order_relaxed)) {
+            std::string cur;
+            {
+                std::unique_lock<std::mutex> lk(q_mtx);
+                q_cv.wait(lk, [&]() {
+                    return stop.load(std::memory_order_relaxed) || !queue.empty() || active_workers == 0;
+                });
+                if (stop.load(std::memory_order_relaxed)) break;
+                if (queue.empty()) {
+                    if (active_workers == 0) break;
+                    continue;
+                }
+                cur = std::move(queue.front());
+                queue.pop_front();
+                ++active_workers;
             }
-            if (is_dir && !is_sym) stack.push_back(std::move(full));
+
+            if ((dirs_visited.fetch_add(1, std::memory_order_relaxed) & 255) == 0) {
+                auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - t0).count();
+                if (ms > 3500) {
+                    stop.store(true, std::memory_order_relaxed);
+                    q_cv.notify_all();
+                }
+            }
+
+            if (!stop.load(std::memory_order_relaxed)) {
+                DIR *d = opendir(cur.c_str());
+                if (d) {
+                    const bool is_root_slash = (cur == "/");
+                    const std::string prefix = is_root_slash ? "/" : (cur + "/");
+                    local_dirs.clear();
+                    struct dirent *ent;
+                    while (!stop.load(std::memory_order_relaxed) && (ent = readdir(d)) != nullptr) {
+                        const char *nm = ent->d_name;
+                        if (nm[0] == '.' && (nm[1] == '\0' || (nm[1] == '.' && nm[2] == '\0'))) continue;
+                        if (!show_hidden && nm[0] == '.') continue;
+
+                        const bool matched = icontains_cstr(nm, qptr, qlen);
+                        unsigned char dt = ent->d_type;
+                        bool is_dir = (dt == DT_DIR);
+                        bool is_sym = (dt == DT_LNK);
+                        bool need_stat = matched || (dt == DT_UNKNOWN);
+
+                        if (!need_stat) {
+                            if (is_dir && !should_skip_search_dir(nm, is_root_slash))
+                                local_dirs.push_back(prefix + nm);
+                            continue;
+                        }
+
+                        std::string full = prefix + nm;
+                        struct stat lst {};
+                        if (lstat(full.c_str(), &lst) != 0) continue;
+                        is_sym = S_ISLNK(lst.st_mode);
+                        is_dir = S_ISDIR(lst.st_mode);
+
+                        if (matched) {
+                            int slot = found_count.fetch_add(1, std::memory_order_relaxed);
+                            if (slot < limit) {
+                                std::string serialized = serialize_item(full, std::string(nm), lst, lst, is_dir, is_sym, show_hidden, false);
+                                std::lock_guard<std::mutex> rlk(res_mtx);
+                                items.push_back(std::move(serialized));
+                            }
+                            if (slot + 1 >= limit) {
+                                stop.store(true, std::memory_order_relaxed);
+                                q_cv.notify_all();
+                                break;
+                            }
+                        }
+                        if (is_dir && !is_sym && !should_skip_search_dir(nm, is_root_slash))
+                            local_dirs.push_back(std::move(full));
+                    }
+                    closedir(d);
+                }
+            }
+
+            {
+                std::lock_guard<std::mutex> lk(q_mtx);
+                if (!stop.load(std::memory_order_relaxed) && !local_dirs.empty()) {
+                    for (auto &sub : local_dirs)
+                        queue.push_back(std::move(sub));
+                }
+                --active_workers;
+                if (queue.empty() && active_workers == 0)
+                    stop.store(true, std::memory_order_relaxed);
+            }
+            q_cv.notify_all();
         }
-        closedir(d);
-    }
+    };
+
+    std::vector<std::thread> threads;
+    threads.reserve(static_cast<size_t>(num_threads));
+    for (int i = 0; i < num_threads; ++i)
+        threads.emplace_back(worker);
+    for (auto &th : threads)
+        th.join();
 
     std::cout << "{\"ok\":true,\"backend\":\"cpp\",\"items\":[";
     for (size_t i = 0; i < items.size(); ++i) {
@@ -1240,7 +1364,12 @@ static int cmd_roots() {
             size_t idx = blks.size();
             blks.push_back(std::move(b));
             blk_by_name[blks[idx].name] = idx;
-            if (!blks[idx].path.empty()) blk_by_path[blks[idx].path] = idx;
+            if (!blks[idx].path.empty()) {
+                blk_by_path[blks[idx].path] = idx;
+                std::error_code ec;
+                auto canon = fs::canonical(blks[idx].path, ec);
+                if (!ec && !canon.empty()) blk_by_path[canon.string()] = idx;
+            }
         }
         // Propagate parent disk attributes (model, tran, rm, hotplug) to partitions
         for (auto &b : blks) {
@@ -1268,8 +1397,30 @@ static int cmd_roots() {
     std::unordered_set<std::string> seen_devs;
 
     static const std::unordered_set<std::string> real_fs = {
-        "ext4","ext3","ext2","btrfs","xfs","zfs","ntfs","ntfs3","fuseblk","vfat","exfat","fat32","f2fs",
-        "iso9660","udf","hfsplus","cifs","smb3","nfs","nfs4","fuse.sshfs","fuse.rclone","fuse.gvfsd-fuse"
+        "ext4","ext3","ext2","btrfs","bcachefs","xfs","zfs","jfs","reiserfs","nilfs2","ufs",
+        "ntfs","ntfs3","ntfs-3g","fuseblk","fuse.ntfs","fuse.ntfs-3g",
+        "vfat","exfat","fuse.exfat","fat32","fat","msdos","f2fs",
+        "iso9660","udf","hfsplus","hfs","apfs","fuse.apfs","fuse.hfsplus",
+        "cifs","smb3","smb","smbfs","nfs","nfs4","9p","virtiofs",
+        "fuse.sshfs","fuse.rclone","fuse.gvfsd-fuse",
+        "fuse.mergerfs","fuse.gocryptfs","fuse.cryfs","fuse.encfs","fuse.veracrypt",
+        "fuse.davfs","fuse.curlftpfs","fuse.mtpfs","fuse.simple-mtpfs","fuse.jmtpfs","fuse.ifuse"
+    };
+
+    auto is_excluded_mount = [](const std::string &m) -> bool {
+        if (m == "/") return false;
+        if (m == "/home") return true;
+        auto is_dir_or_sub = [&](const char *prefix) {
+            size_t len = std::strlen(prefix);
+            return m.rfind(prefix, 0) == 0 && (m.size() == len || m[len] == '/');
+        };
+        if (is_dir_or_sub("/boot") || is_dir_or_sub("/snap") || is_dir_or_sub("/nix") || is_dir_or_sub("/tmp"))
+            return true;
+        if (m.rfind("/var/", 0) == 0) {
+            if (is_dir_or_sub("/var/mnt") || is_dir_or_sub("/var/media")) return false;
+            return true;
+        }
+        return false;
     };
 
     // 1. Parse /proc/mounts for all mounted local/network/fuse filesystems
@@ -1281,35 +1432,58 @@ static int cmd_roots() {
         if (!(iss >> dev >> mnt >> fstype)) continue;
         for (size_t pos = 0; (pos = mnt.find("\\040", pos)) != std::string::npos; )
             mnt.replace(pos, 4, " ");
-        if (!real_fs.count(fstype)) continue;
-        if (mnt.rfind("/boot", 0) == 0 || mnt.rfind("/snap", 0) == 0 || mnt.rfind("/var/", 0) == 0 ||
-            mnt.rfind("/home", 0) == 0 || mnt.rfind("/nix", 0) == 0 || mnt.rfind("/tmp", 0) == 0) {
-            if (mnt != "/") continue;
-        }
+        for (size_t pos = 0; (pos = mnt.find("\\011", pos)) != std::string::npos; )
+            mnt.replace(pos, 4, "\t");
+        std::string fs_low = to_lower(fstype);
+        if (fs_low == "fuse.gvfsd-fuse") continue;
+        if (!real_fs.count(fs_low)) continue;
+        if (is_excluded_mount(mnt)) continue;
         if (!seen_mounts.insert(mnt).second) continue;
 
+        bool is_net_or_fuse = (fs_low == "cifs" || fs_low == "smb3" || fs_low == "smb" || fs_low == "smbfs" ||
+                               fs_low == "nfs" || fs_low == "nfs4" || fs_low == "9p" || fs_low == "virtiofs" ||
+                               fs_low.rfind("fuse.", 0) == 0);
         struct statvfs vfs {};
-        if (statvfs(mnt.c_str(), &vfs) != 0) continue;
-        unsigned long long total = static_cast<unsigned long long>(vfs.f_blocks) * vfs.f_frsize;
-        unsigned long long free_b = static_cast<unsigned long long>(vfs.f_bavail) * vfs.f_frsize;
-        if (total == 0) continue;
-        unsigned long long used = total > free_b ? (total - free_b) : 0;
+        unsigned long long total = 0, free_b = 0, used = 0;
+        if (statvfs(mnt.c_str(), &vfs) == 0) {
+            total = static_cast<unsigned long long>(vfs.f_blocks) * vfs.f_frsize;
+            free_b = static_cast<unsigned long long>(vfs.f_bavail) * vfs.f_frsize;
+            used = total > free_b ? (total - free_b) : 0;
+        } else if (!is_net_or_fuse) {
+            continue;
+        }
+        if (total == 0 && !is_net_or_fuse) continue;
 
         const BlkInfo *blk = nullptr;
         auto bit = blk_by_path.find(dev);
         if (bit != blk_by_path.end()) blk = &blks[bit->second];
-        if (!dev.empty() && dev[0] == '/') seen_devs.insert(dev);
+        if (!dev.empty() && dev[0] == '/') {
+            seen_devs.insert(dev);
+            std::error_code ec;
+            auto canon = fs::canonical(dev, ec);
+            if (!ec && !canon.empty()) {
+                seen_devs.insert(canon.string());
+                if (!blk) {
+                    auto bit2 = blk_by_path.find(canon.string());
+                    if (bit2 != blk_by_path.end()) blk = &blks[bit2->second];
+                }
+            }
+        }
 
-        bool removable = (mnt.rfind("/run/media/", 0) == 0 || mnt.rfind("/media/", 0) == 0);
+        bool removable = (mnt.rfind("/run/media/", 0) == 0 || mnt.rfind("/media/", 0) == 0 || mnt.rfind("/var/media/", 0) == 0);
         if (blk && (blk->rm || blk->hotplug || blk->tran == "usb" || blk->tran == "mmc")) removable = true;
 
         std::string type = "disk";
         std::string icon = "hard_drive_2";
         bool ejectable = removable;
-        if (fstype == "cifs" || fstype == "smb3" || fstype == "nfs" || fstype == "nfs4" || fstype == "fuse.sshfs") {
+        if (fs_low == "cifs" || fs_low == "smb3" || fs_low == "smb" || fs_low == "smbfs" ||
+            fs_low == "nfs" || fs_low == "nfs4" || fs_low == "fuse.sshfs" ||
+            fs_low == "fuse.davfs" || fs_low == "fuse.curlftpfs") {
             type = "network"; icon = "lan"; ejectable = true;
-        } else if (fstype == "fuse.rclone") {
+        } else if (fs_low == "fuse.rclone") {
             type = "cloud"; icon = "cloud"; ejectable = true;
+        } else if (fs_low == "fuse.mtpfs" || fs_low == "fuse.simple-mtpfs" || fs_low == "fuse.jmtpfs" || fs_low == "fuse.ifuse") {
+            type = "phone"; icon = "smartphone"; removable = true; ejectable = true;
         } else if (removable) {
             type = "external"; icon = "usb"; ejectable = true;
         } else if (mnt != "/") {
@@ -1357,8 +1531,11 @@ static int cmd_roots() {
     };
     for (const auto &b : blks) {
         if (b.path.empty() || seen_devs.count(b.path)) continue;
-        if (b.type != "part" && !(b.type == "disk" && !b.has_children)) continue;
-        if (b.fstype.empty() || !real_fs.count(b.fstype)) continue;
+        bool valid_type = (b.type == "part" || b.type == "crypt" || b.type == "lvm" || b.type == "md" ||
+                           (b.type == "disk" && !b.has_children));
+        if (!valid_type) continue;
+        std::string fs_low = to_lower(b.fstype);
+        if (fs_low.empty() || !real_fs.count(fs_low)) continue;
         if (b.name.rfind("zram", 0) == 0 || b.name.rfind("loop", 0) == 0) continue;
         if (!b.mountpoint.empty()) continue;
         if (b.size < 32ULL * 1024ULL * 1024ULL) continue;
@@ -1439,25 +1616,163 @@ static int cmd_roots() {
     return 0;
 }
 
+static std::string unescape_mount_path(std::string mnt) {
+    for (size_t pos = 0; (pos = mnt.find("\\040", pos)) != std::string::npos; )
+        mnt.replace(pos, 4, " ");
+    for (size_t pos = 0; (pos = mnt.find("\\011", pos)) != std::string::npos; )
+        mnt.replace(pos, 4, "\t");
+    return mnt;
+}
+
+static std::string find_mountpoint_for_device(const std::string &device) {
+    if (device.empty()) return "";
+    std::error_code ec;
+    std::string real_dev = device;
+    auto canon = fs::canonical(device, ec);
+    if (!ec && !canon.empty()) real_dev = canon.string();
+
+    // 1. Check /proc/mounts directly (zero subprocesses, completely locale-independent)
+    std::ifstream in("/proc/mounts");
+    std::string line;
+    while (std::getline(in, line)) {
+        std::istringstream iss(line);
+        std::string src, mnt, fstype;
+        if (!(iss >> src >> mnt >> fstype)) continue;
+        if (src == device || src == real_dev) {
+            return unescape_mount_path(mnt);
+        }
+        if (!src.empty() && src[0] == '/') {
+            std::error_code ec2;
+            auto sc = fs::canonical(src, ec2);
+            if (!ec2 && sc.string() == real_dev) {
+                return unescape_mount_path(mnt);
+            }
+        }
+    }
+
+    // 2. Fallback to findmnt (handles dm/btrfs/bind mounts cleanly)
+    std::string out, err;
+    if (run_cmd_ex({"findmnt", "-n", "-o", "TARGET", "-S", real_dev}, "", out, err) == 0) {
+        std::istringstream iss(out);
+        std::string first;
+        if (std::getline(iss, first)) {
+            while (!first.empty() && (first.back() == '\r' || first.back() == '\n')) first.pop_back();
+            if (!first.empty()) return first;
+        }
+    }
+
+    // 3. Fallback to lsblk
+    if (run_cmd_ex({"lsblk", "-dn", "-o", "MOUNTPOINT", real_dev}, "", out, err) == 0) {
+        std::istringstream iss(out);
+        std::string first;
+        if (std::getline(iss, first)) {
+            while (!first.empty() && (first.back() == '\r' || first.back() == '\n')) first.pop_back();
+            if (!first.empty()) return first;
+        }
+    }
+    return "";
+}
+
+static std::string trim_error_msg(std::string s) {
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+    while (!s.empty() && (s.front() == '\n' || s.front() == '\r' || s.front() == ' ')) s.erase(s.begin());
+    for (char &c : s) {
+        if (c == '\n' || c == '\r') c = ' ';
+    }
+    return s;
+}
+
 static int cmd_mount_device(const std::string &device) {
     if (device.empty()) {
         std::cout << "{\"ok\":false,\"error\":\"No device specified\"}\n";
         return 1;
     }
-    std::string out;
-    if (run_cmd({"udisksctl", "mount", "-b", device}, out) == 0) {
-        // Parse: "Mounted /dev/nvme1n1p3 at /run/media/pedro/..."
-        std::string mnt;
+
+    // Already mounted? Return existing mountpoint immediately.
+    std::string existing = find_mountpoint_for_device(device);
+    if (!existing.empty()) {
+        std::cout << "{\"ok\":true,\"backend\":\"cpp\",\"mount\":" << jstr(existing) << ",\"alreadyMounted\":true}\n";
+        return 0;
+    }
+
+    std::string out, err_udisks, err_gio, err_gdbus;
+
+    // 1. Primary: udisksctl mount -b <device> (supports polkit interactive auth)
+    int rc_u = run_cmd_ex({"udisksctl", "mount", "-b", device}, "", out, err_udisks);
+    std::string mnt = find_mountpoint_for_device(device);
+    if (mnt.empty() && rc_u == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        mnt = find_mountpoint_for_device(device);
+    }
+    if (mnt.empty() && rc_u == 0) {
+        // Fallback stdout parse (English locale) if /proc/mounts didn't reflect it yet
         auto pos = out.find(" at ");
         if (pos != std::string::npos) {
             mnt = out.substr(pos + 4);
             while (!mnt.empty() && (mnt.back() == '\n' || mnt.back() == '\r' || mnt.back() == '.' || mnt.back() == ' '))
                 mnt.pop_back();
         }
+    }
+    if (!mnt.empty()) {
         std::cout << "{\"ok\":true,\"backend\":\"cpp\",\"mount\":" << jstr(mnt) << "}\n";
         return 0;
     }
-    std::cout << "{\"ok\":false,\"error\":" << jstr("Failed to mount " + device) << "}\n";
+
+    // 2. Fallback: gio mount -d <device> (GVFS UDisks2 volume monitor)
+    int rc_g = run_cmd_ex({"gio", "mount", "-d", device}, "", out, err_gio);
+    mnt = find_mountpoint_for_device(device);
+    if (mnt.empty() && rc_g == 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        mnt = find_mountpoint_for_device(device);
+    }
+    if (!mnt.empty()) {
+        std::cout << "{\"ok\":true,\"backend\":\"cpp\",\"mount\":" << jstr(mnt) << "}\n";
+        return 0;
+    }
+
+    // 3. Fallback: direct UDisks2 D-Bus Filesystem.Mount (same call Dolphin/Solid makes)
+    std::error_code ec;
+    std::string real_dev = device;
+    auto canon = fs::canonical(device, ec);
+    if (!ec && !canon.empty()) real_dev = canon.string();
+    if (real_dev.rfind("/dev/", 0) == 0) {
+        std::string dev_base = fs::path(real_dev).filename().string();
+        bool safe_base = !dev_base.empty();
+        for (char c : dev_base) {
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '-') {
+                safe_base = false;
+                break;
+            }
+        }
+        if (safe_base) {
+            std::string obj_path = "/org/freedesktop/UDisks2/block_devices/" + dev_base;
+            int rc_d = run_cmd_ex({
+                "gdbus", "call", "--system",
+                "--dest", "org.freedesktop.UDisks2",
+                "--object-path", obj_path,
+                "--method", "org.freedesktop.UDisks2.Filesystem.Mount",
+                "{}"
+            }, "", out, err_gdbus);
+            mnt = find_mountpoint_for_device(device);
+            if (mnt.empty() && rc_d == 0) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                mnt = find_mountpoint_for_device(device);
+            }
+            if (!mnt.empty()) {
+                std::cout << "{\"ok\":true,\"backend\":\"cpp\",\"mount\":" << jstr(mnt) << "}\n";
+                return 0;
+            }
+        }
+    }
+
+    // Pick the most informative real error message
+    std::string detail;
+    if (rc_u != 127 && !trim_error_msg(err_udisks).empty()) detail = trim_error_msg(err_udisks);
+    else if (rc_g != 127 && !trim_error_msg(err_gio).empty()) detail = trim_error_msg(err_gio);
+    else if (!trim_error_msg(err_gdbus).empty()) detail = trim_error_msg(err_gdbus);
+    else detail = "Failed to mount " + device;
+
+    std::cout << "{\"ok\":false,\"error\":" << jstr(detail) << "}\n";
     return 1;
 }
 

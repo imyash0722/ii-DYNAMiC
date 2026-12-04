@@ -507,6 +507,52 @@ Scope {
                         }
                     }
 
+                    // Calendar moved to its own standalone app; keep a lightweight
+                    // one-click launcher here without loading Calendar into Cheatsheet's RAM.
+                    RippleButton {
+                        id: openCalendarButton
+                        readonly property bool showLabel: (cheatsheetBackground.width - topToolbar.width) / 2 - 28 >= (openCalRow.implicitWidth + 32)
+                        visible: Config.options.calendarApp?.enable ?? true
+                        implicitHeight: 40
+                        implicitWidth: showLabel ? (openCalRow.implicitWidth + 24) : 40
+                        buttonRadius: Appearance.rounding.full
+                        colBackground: Appearance.colors.colSurfaceContainerHigh
+                        colBackgroundHover: Appearance.colors.colSurfaceContainerHighestHover
+                        colRipple: Appearance.colors.colSurfaceContainerHighestActive
+                        anchors {
+                            top: closeButton.top
+                            left: parent.left
+                            leftMargin: 20
+                        }
+                        onClicked: {
+                            cheatsheetRoot.hide();
+                            GlobalStates.openCalendarApp("");
+                        }
+                        contentItem: Item {
+                            RowLayout {
+                                id: openCalRow
+                                anchors.centerIn: parent
+                                spacing: openCalendarButton.showLabel ? 6 : 0
+                                MaterialSymbol {
+                                    text: "calendar_month"
+                                    iconSize: Appearance.font.pixelSize.title
+                                    color: Appearance.colors.colOnSurface
+                                }
+                                StyledText {
+                                    visible: openCalendarButton.showLabel
+                                    text: Translation.tr("Calendar")
+                                    font.pixelSize: Appearance.font.pixelSize.small
+                                    font.weight: Font.DemiBold
+                                    color: Appearance.colors.colOnSurface
+                                }
+                            }
+                        }
+                        StyledToolTip {
+                            extraVisibleCondition: openCalendarButton.hovered
+                            text: Translation.tr("Open standalone Calendar app")
+                        }
+                    }
+
                     // The current tab's own settings (Keybinds, Amino acids, Commands).
                     AppSettingsButton {
                         id: settingsButton

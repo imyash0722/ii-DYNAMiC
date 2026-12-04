@@ -32,6 +32,7 @@ Singleton {
     readonly property string smartScriptPath: `${Directories.scriptPath}/filemanager/smart_helper.py`
     readonly property string spaceLensScriptPath: `${Directories.scriptPath}/filemanager/spacelens_helper.py`
     readonly property string sysIntegrationScriptPath: `${Directories.scriptPath}/filemanager/install_system_integration.sh`
+    readonly property string openWithScriptPath: `${Directories.scriptPath}/filemanager/open_with_helper.py`
 
     property bool iiShellRunning: true
     property var systemIntegrationStatus: null
@@ -77,6 +78,9 @@ Singleton {
     property var _listCb: null
     property int _listSeq: 0
     property var _pendingList: null
+    property var _searchCb: null
+    property int _searchSeq: 0
+    property var _pendingSearch: null
     property var iiLinkPhones: []
     property bool _iiLinkPhonesActive: false
     property var _iiLinkMountCb: null
@@ -91,6 +95,10 @@ Singleton {
     property bool _mountActive: false
     property var _netMountCb: null
     property bool _netMountActive: false
+    property var _openWithListCb: null
+    property int _openWithListSeq: 0
+    property var _openWithLaunchCb: null
+    property int _openWithLaunchSeq: 0
     property bool rcloneInstalled: false
     property string rcloneVersion: ""
     property var rcloneRemotes: []
@@ -320,7 +328,9 @@ Singleton {
     }
 
     // ── Native C++ accelerator state (UI rebuild button hooks into these) ─
-    property bool helperReady: false
+    // Optimistically prefer the native C++ binary on startup (<5ms vs ~150ms Python);
+    // every C++ invocation transparently falls back to fs_helper.py if exec fails.
+    property bool helperReady: true
     property bool helperChecked: false
     property bool helperCanBuild: false
     property bool helperBuilding: false
@@ -377,6 +387,8 @@ Singleton {
         const job = root._queue.shift();
         job.usedCpp = job.allowFallback && root.helperReady;
         root._activeJob = job;
+        workerProc._buf = "";
+        workerProc._awaitingExit = true;
         const cmd = job.usedCpp
             ? [root.helperBinPath].concat(job.args)
             : ["python3", root.helperPyPath].concat(job.args);
@@ -449,22 +461,60 @@ Singleton {
         root._pendingList = null;
         root._listCb = req.cb;
         listProc._seq = req.seq;
+        listProc._req = req;
         listProc._buf = "";
-        listProc.command = root.helperReady
+        listProc._awaitingExit = true;
+        const useCpp = (req.allowFallback !== false) && root.helperReady;
+        listProc._usedCpp = useCpp;
+        listProc.command = useCpp
             ? [root.helperBinPath].concat(req.args)
             : ["python3", root.helperPyPath].concat(req.args);
         listProc.running = true;
     }
 
+    function cancelSearch(): void {
+        ++root._searchSeq;
+        root._pendingSearch = null;
+        root._searchCb = null;
+        if (searchProc.running)
+            searchProc.running = false;
+    }
+
     function searchDir(rootPath: string, query: string, showHidden: bool, limit: int, cb): void {
         const lim = limit > 0 ? limit : 200;
-        root._enqueue([
-            "search",
-            "--root", String(rootPath ?? ""),
-            "--query", String(query ?? ""),
-            "--hidden", showHidden ? "1" : "0",
-            "--limit", String(lim)
-        ], cb, true);
+        const seq = ++root._searchSeq;
+        const req = {
+            seq: seq,
+            cb: cb || null,
+            args: [
+                "search",
+                "--root", String(rootPath ?? ""),
+                "--query", String(query ?? ""),
+                "--hidden", showHidden ? "1" : "0",
+                "--limit", String(lim)
+            ]
+        };
+        if (searchProc.running) {
+            root._pendingSearch = req;
+            searchProc.running = false;
+            return;
+        }
+        root._startSearch(req);
+    }
+
+    function _startSearch(req): void {
+        root._pendingSearch = null;
+        root._searchCb = req.cb;
+        searchProc._seq = req.seq;
+        searchProc._req = req;
+        searchProc._buf = "";
+        searchProc._awaitingExit = true;
+        const useCpp = (req.allowFallback !== false) && root.helperReady;
+        searchProc._usedCpp = useCpp;
+        searchProc.command = useCpp
+            ? [root.helperBinPath].concat(req.args)
+            : ["python3", root.helperPyPath].concat(req.args);
+        searchProc.running = true;
     }
 
     function _formatMakerModel(maker, model, fallbackName): string {
@@ -626,9 +676,13 @@ Singleton {
         root._pendingDu = null;
         duProc._seq = req.seq;
         duProc._path = req.path;
+        duProc._req = req;
         duProc._buf = "";
+        duProc._awaitingExit = true;
         const args = ["du", "--path", req.path, "--limit", String(req.limit)];
-        duProc.command = root.helperReady
+        const useCpp = (req.allowFallback !== false) && root.helperReady;
+        duProc._usedCpp = useCpp;
+        duProc.command = useCpp
             ? [root.helperBinPath].concat(args)
             : ["python3", root.helperPyPath].concat(args);
         duProc.running = true;
@@ -664,7 +718,10 @@ Singleton {
         root._mountActive = true;
         root._mountCb = cb || null;
         mountProc._buf = "";
+        mountProc._awaitingExit = true;
         const args = ["mount-device", "--device", String(device)];
+        mountProc._args = args;
+        mountProc._usedCpp = root.helperReady;
         mountProc.command = root.helperReady
             ? [root.helperBinPath].concat(args)
             : ["python3", root.helperPyPath].concat(args);
@@ -742,8 +799,10 @@ Singleton {
     }
 
     function openRcloneConfigTerminal(): void {
-        const term = String(Config.options?.apps?.terminal ?? "kitty");
-        Quickshell.execDetached(["bash", "-lc", `${term} -e bash -lc 'rclone config; echo ""; read -p "Press Enter to close..."'`]);
+        root.openTerminalWithCommand(
+            FileUtils.trimFileProtocol(Directories.home),
+            'rclone config; echo ""; read -p "Press Enter to close..."'
+        );
     }
 
     function _runExtraOp(pyCode: string, args, cb): void {
@@ -1156,15 +1215,87 @@ Singleton {
         Quickshell.execDetached(["xdg-open", p]);
     }
 
-    function openInTerminal(dirPath: string): void {
-        const dir = String(dirPath ?? "").trim() || FileUtils.trimFileProtocol(Directories.home);
-        const term = String(Config.options?.apps?.terminal ?? "foot").trim() || "foot";
-        Quickshell.execDetached(["sh", "-c", 'cd "$1" && exec "$2"', "sh", dir, term]);
+    function _resolvedTerminalCmd(): string {
+        const cfg = String(Config.options?.apps?.terminal ?? "").trim();
+        if (cfg.length > 0)
+            return cfg;
+        const envTerm = String(Quickshell.env("TERMINAL") ?? "").trim();
+        if (envTerm.length > 0)
+            return envTerm;
+        return "kitty -1";
     }
 
-    function openTerminalWithCommand(command: string): void {
-        const term = String(Config.options?.apps?.terminal ?? "foot").trim() || "foot";
-        Quickshell.execDetached(["sh", "-c", 'exec "$1" sh -c "$2"', "sh", term, String(command ?? "")]);
+    function openInTerminal(dirPath: string): void {
+        const raw = String(dirPath ?? "").trim() || FileUtils.trimFileProtocol(Directories.home);
+        const term = root._resolvedTerminalCmd();
+        // Split configured terminal command safely (e.g. "kitty -1" has arguments, so
+        // `exec "$term"` would look for a binary literally named "kitty -1").
+        // For kitty, pass `--directory "$DIR"` so single-instance (`kitty -1`) always
+        // opens in the requested folder.
+        const script =
+            'DIR="$1"; TERM_CMD="$2"; ' +
+            'if [ -n "$DIR" ] && [ ! -d "$DIR" ]; then DIR="$(dirname -- "$DIR")"; fi; ' +
+            'if [ ! -d "$DIR" ]; then DIR="$HOME"; fi; ' +
+            'cd -- "$DIR" || exit 1; ' +
+            'read -r -a PARTS <<< "$TERM_CMD"; ' +
+            'BIN="${PARTS[0]}"; ' +
+            'if [ -n "$BIN" ] && command -v "$BIN" >/dev/null 2>&1; then ' +
+            '  case "$(basename -- "$BIN")" in ' +
+            '    kitty) exec "${PARTS[@]}" --directory "$DIR" ;; ' +
+            '    alacritty) exec "${PARTS[@]}" --working-directory "$DIR" ;; ' +
+            '    foot) exec "${PARTS[@]}" --working-directory="$DIR" ;; ' +
+            '    wezterm) exec "${PARTS[@]}" start --cwd "$DIR" ;; ' +
+            '    ghostty) exec "${PARTS[@]}" --working-directory="$DIR" ;; ' +
+            '    konsole) exec "${PARTS[@]}" --workdir "$DIR" ;; ' +
+            '    *) exec "${PARTS[@]}" ;; ' +
+            '  esac; ' +
+            'fi; ' +
+            'for t in kitty alacritty foot wezterm ghostty konsole gnome-terminal xterm; do ' +
+            '  if command -v "$t" >/dev/null 2>&1; then ' +
+            '    case "$t" in ' +
+            '      kitty) exec kitty -1 --directory "$DIR" ;; ' +
+            '      *) exec "$t" ;; ' +
+            '    esac; ' +
+            '  fi; ' +
+            'done';
+        Quickshell.execDetached(["bash", "-c", script, "bash", raw, term]);
+    }
+
+    // Alias used by SelectionBar.qml and older callers
+    function openTerminal(dirPath: string): void {
+        root.openInTerminal(dirPath);
+    }
+
+    // Supports both openTerminalWithCommand(cmd) and openTerminalWithCommand(dirPath, cmd)
+    function openTerminalWithCommand(arg1: string, arg2): void {
+        const hasTwo = (arg2 !== undefined && arg2 !== null && String(arg2).length > 0);
+        const rawDir = hasTwo ? String(arg1 ?? "").trim() : FileUtils.trimFileProtocol(Directories.home);
+        const cmdStr = hasTwo ? String(arg2 ?? "") : String(arg1 ?? "");
+        const term = root._resolvedTerminalCmd();
+        const script =
+            'DIR="$1"; TERM_CMD="$2"; CMD="$3"; ' +
+            'if [ -n "$DIR" ] && [ ! -d "$DIR" ]; then DIR="$(dirname -- "$DIR")"; fi; ' +
+            'if [ ! -d "$DIR" ]; then DIR="$HOME"; fi; ' +
+            'cd -- "$DIR" || exit 1; ' +
+            'read -r -a PARTS <<< "$TERM_CMD"; ' +
+            'BIN="${PARTS[0]}"; ' +
+            'if [ -n "$BIN" ] && command -v "$BIN" >/dev/null 2>&1; then ' +
+            '  case "$(basename -- "$BIN")" in ' +
+            '    kitty) exec "${PARTS[@]}" --directory "$DIR" bash -lc "$CMD" ;; ' +
+            '    wezterm) exec "${PARTS[@]}" start --cwd "$DIR" -- bash -lc "$CMD" ;; ' +
+            '    foot) exec "${PARTS[@]}" --working-directory="$DIR" bash -lc "$CMD" ;; ' +
+            '    alacritty) exec "${PARTS[@]}" --working-directory "$DIR" -e bash -lc "$CMD" ;; ' +
+            '    ghostty) exec "${PARTS[@]}" --working-directory="$DIR" -e bash -lc "$CMD" ;; ' +
+            '    konsole) exec "${PARTS[@]}" --workdir "$DIR" -e bash -lc "$CMD" ;; ' +
+            '    *) exec "${PARTS[@]}" -e bash -lc "$CMD" ;; ' +
+            '  esac; ' +
+            'fi; ' +
+            'for t in kitty alacritty foot wezterm ghostty konsole gnome-terminal xterm; do ' +
+            '  if command -v "$t" >/dev/null 2>&1; then ' +
+            '    exec "$t" -e bash -lc "$CMD"; ' +
+            '  fi; ' +
+            'done';
+        Quickshell.execDetached(["bash", "-c", script, "bash", rawDir, term, cmdStr]);
     }
 
     // ── Processes (one-shot only, 0 idle children) ──────────────────────
@@ -1230,13 +1361,23 @@ Singleton {
     Process {
         id: workerProc
         property string _buf: ""
+        property bool _awaitingExit: false
         stdout: StdioCollector {
+            id: workerStdout
             onStreamFinished: workerProc._buf = text
         }
         onExited: (exitCode, exitStatus) => {
-            const out = workerProc._buf;
+            workerProc._awaitingExit = false;
+            const out = workerProc._buf || workerStdout.text || "";
             workerProc._buf = "";
             root._finishActiveJob(exitCode, out);
+        }
+        onRunningChanged: {
+            if (!running && workerProc._awaitingExit) {
+                workerProc._awaitingExit = false;
+                workerProc._buf = "";
+                root._finishActiveJob(127, "");
+            }
         }
     }
 
@@ -1641,15 +1782,74 @@ Singleton {
 
 
     Process {
+        id: searchProc
+        property string _buf: ""
+        property int _seq: 0
+        property bool _usedCpp: false
+        property var _req: null
+        property bool _awaitingExit: false
+        stdout: StdioCollector {
+            id: searchStdout
+            onStreamFinished: searchProc._buf = text
+        }
+        function _handleExit(exitCode: int): void {
+            const seq = searchProc._seq;
+            const usedCpp = searchProc._usedCpp;
+            const prevReq = searchProc._req;
+            const raw = (searchProc._buf || searchStdout.text || "").trim();
+            searchProc._buf = "";
+            if (root._pendingSearch !== null) {
+                const nextReq = root._pendingSearch;
+                root._startSearch(nextReq);
+                return;
+            }
+            if (seq !== root._searchSeq)
+                return;
+            let parsed = null;
+            if (raw.length > 0) {
+                try { parsed = JSON.parse(raw); } catch (e) { parsed = null; }
+            }
+            if (usedCpp && prevReq && prevReq.allowFallback !== false && (parsed === null || (exitCode !== 0 && !parsed.error))) {
+                root.helperReady = false;
+                root.helperStatusChanged();
+                root._startSearch(Object.assign({}, prevReq, { allowFallback: false }));
+                return;
+            }
+            const cb = root._searchCb;
+            root._searchCb = null;
+            if (cb) {
+                try { cb(parsed || { ok: false, error: `Search exited with code ${exitCode}` }); } catch (e) {}
+            }
+        }
+        onExited: (exitCode, exitStatus) => {
+            searchProc._awaitingExit = false;
+            searchProc._handleExit(exitCode);
+        }
+        onRunningChanged: {
+            if (!running && searchProc._awaitingExit) {
+                searchProc._awaitingExit = false;
+                searchProc._buf = "";
+                searchProc._handleExit(127);
+            }
+        }
+    }
+
+    Process {
         id: listProc
         property string _buf: ""
         property int _seq: 0
+        property bool _usedCpp: false
+        property var _req: null
+        property bool _awaitingExit: false
         stdout: StdioCollector {
+            id: listStdout
             onStreamFinished: listProc._buf = text
         }
-        onExited: (exitCode, exitStatus) => {
+        function _handleExit(exitCode: int): void {
             const seq = listProc._seq;
-            const raw = listProc._buf.trim();
+            const usedCpp = listProc._usedCpp;
+            const prevReq = listProc._req;
+            const raw = (listProc._buf || listStdout.text || "").trim();
             listProc._buf = "";
             if (root._pendingList !== null) {
                 const nextReq = root._pendingList;
@@ -1662,10 +1862,27 @@ Singleton {
             if (raw.length > 0) {
                 try { parsed = JSON.parse(raw); } catch (e) { parsed = null; }
             }
+            if (usedCpp && prevReq && prevReq.allowFallback !== false && (parsed === null || (exitCode !== 0 && !parsed.error))) {
+                root.helperReady = false;
+                root.helperStatusChanged();
+                root._startList(Object.assign({}, prevReq, { allowFallback: false }));
+                return;
+            }
             const cb = root._listCb;
             root._listCb = null;
             if (cb) {
                 try { cb(parsed || { ok: false, error: `List exited with code ${exitCode}` }); } catch (e) {}
+            }
+        }
+        onExited: (exitCode, exitStatus) => {
+            listProc._awaitingExit = false;
+            listProc._handleExit(exitCode);
+        }
+        onRunningChanged: {
+            if (!running && listProc._awaitingExit) {
+                listProc._awaitingExit = false;
+                listProc._buf = "";
+                listProc._handleExit(127);
             }
         }
     }
@@ -1674,13 +1891,18 @@ Singleton {
         property string _buf: ""
         property string _path: ""
         property int _seq: 0
+        property bool _usedCpp: false
+        property var _req: null
+        property bool _awaitingExit: false
         stdout: StdioCollector {
             id: duStdout
             onStreamFinished: duProc._buf = text
         }
-        onExited: (exitCode, exitStatus) => {
+        function _handleExit(exitCode: int): void {
             const seq = duProc._seq;
             const pth = duProc._path;
+            const usedCpp = duProc._usedCpp;
+            const prevReq = duProc._req;
             const raw = (duProc._buf || duStdout.text || "").trim();
             duProc._buf = "";
             if (root._pendingDu !== null) {
@@ -1693,6 +1915,12 @@ Singleton {
             let parsed = null;
             if (raw.length > 0) {
                 try { parsed = JSON.parse(raw); } catch (e) { parsed = null; }
+            }
+            if (usedCpp && prevReq && prevReq.allowFallback !== false && (parsed === null || (exitCode !== 0 && !parsed.error))) {
+                root.helperReady = false;
+                root.helperStatusChanged();
+                root._startDu(Object.assign({}, prevReq, { allowFallback: false }));
+                return;
             }
             if (parsed && parsed.ok && Array.isArray(parsed.items) && parsed.items.length > 0 && pth.length > 0) {
                 const nextCache = Object.assign({}, root._duCache);
@@ -1710,22 +1938,48 @@ Singleton {
                 try { cb(parsed || { ok: false, items: [] }); } catch (e) {}
             }
         }
+        onExited: (exitCode, exitStatus) => {
+            duProc._awaitingExit = false;
+            duProc._handleExit(exitCode);
+        }
+        onRunningChanged: {
+            if (!running && duProc._awaitingExit) {
+                duProc._awaitingExit = false;
+                duProc._buf = "";
+                duProc._handleExit(127);
+            }
+        }
     }
 
     Process {
         id: mountProc
         property string _buf: ""
+        property bool _usedCpp: false
+        property var _args: []
+        property bool _awaitingExit: false
         stdout: StdioCollector {
+            id: mountStdout
             onStreamFinished: mountProc._buf = text
         }
-        onExited: (exitCode, exitStatus) => {
-            root._mountActive = false;
-            const raw = mountProc._buf.trim();
+        function _handleExit(exitCode: int): void {
+            const usedCpp = mountProc._usedCpp;
+            const args = mountProc._args;
+            const raw = (mountProc._buf || mountStdout.text || "").trim();
             mountProc._buf = "";
             let parsed = null;
             if (raw.length > 0) {
                 try { parsed = JSON.parse(raw); } catch (e) { parsed = null; }
             }
+            if (usedCpp && Array.isArray(args) && args.length > 0 && (parsed === null || (exitCode !== 0 && !parsed.error))) {
+                root.helperReady = false;
+                root.helperStatusChanged();
+                mountProc._usedCpp = false;
+                mountProc._awaitingExit = true;
+                mountProc.command = ["python3", root.helperPyPath].concat(args);
+                mountProc.running = true;
+                return;
+            }
+            root._mountActive = false;
             if (!parsed)
                 parsed = { ok: false, error: `Mount exited with code ${exitCode}` };
             if (parsed.ok)
@@ -1734,6 +1988,17 @@ Singleton {
             root._mountCb = null;
             if (cb) {
                 try { cb(parsed); } catch (e) {}
+            }
+        }
+        onExited: (exitCode, exitStatus) => {
+            mountProc._awaitingExit = false;
+            mountProc._handleExit(exitCode);
+        }
+        onRunningChanged: {
+            if (!running && mountProc._awaitingExit) {
+                mountProc._awaitingExit = false;
+                mountProc._buf = "";
+                mountProc._handleExit(127);
             }
         }
     }
@@ -1815,6 +2080,88 @@ Singleton {
         }
     }
 
+    function loadOpenWithApps(path: string, cb): void {
+        if (!path) {
+            if (cb) cb({ ok: false, error: "No file specified", recommended: [], other: [] });
+            return;
+        }
+        const seq = ++root._openWithListSeq;
+        root._openWithListCb = cb || null;
+        openWithListProc._seq = seq;
+        if (openWithListProc.running)
+            openWithListProc.running = false;
+        openWithListProc.command = ["python3", root.openWithScriptPath, "--action", "list", "--path", String(path)];
+        openWithListProc.running = true;
+    }
+
+    function launchOpenWithApp(appId: string, paths, setDefault: bool, mime: string, cb): void {
+        const list = Array.isArray(paths) ? paths.filter(Boolean) : (paths ? [String(paths)] : []);
+        if (!appId || list.length === 0) {
+            if (cb) cb({ ok: false, error: "Invalid application or file" });
+            return;
+        }
+        const seq = ++root._openWithLaunchSeq;
+        root._openWithLaunchCb = cb || null;
+        openWithLaunchProc._seq = seq;
+        if (openWithLaunchProc.running)
+            openWithLaunchProc.running = false;
+        openWithLaunchProc.command = [
+            "python3", root.openWithScriptPath,
+            "--action", "launch",
+            "--app-id", String(appId),
+            "--paths-json", JSON.stringify(list),
+            "--set-default", setDefault ? "1" : "0",
+            "--mime", String(mime ?? "")
+        ];
+        openWithLaunchProc.running = true;
+    }
+
+    Process {
+        id: openWithListProc
+        property int _seq: 0
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (openWithListProc._seq !== root._openWithListSeq)
+                    return;
+                const raw = String(text || "").trim();
+                let parsed = null;
+                if (raw.length > 0) {
+                    try { parsed = JSON.parse(raw); } catch (e) { parsed = null; }
+                }
+                if (!parsed)
+                    parsed = { ok: false, error: "Failed to list compatible apps", recommended: [], other: [] };
+                const cb = root._openWithListCb;
+                root._openWithListCb = null;
+                if (cb) {
+                    try { cb(parsed); } catch (e) {}
+                }
+            }
+        }
+    }
+
+    Process {
+        id: openWithLaunchProc
+        property int _seq: 0
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (openWithLaunchProc._seq !== root._openWithLaunchSeq)
+                    return;
+                const raw = String(text || "").trim();
+                let parsed = null;
+                if (raw.length > 0) {
+                    try { parsed = JSON.parse(raw); } catch (e) { parsed = null; }
+                }
+                if (!parsed)
+                    parsed = { ok: false, error: "Failed to launch application" };
+                const cb = root._openWithLaunchCb;
+                root._openWithLaunchCb = null;
+                if (cb) {
+                    try { cb(parsed); } catch (e) {}
+                }
+            }
+        }
+    }
+
     // ── Real-time volume/mount watcher (USB, partitions, MTP, SMB, SFTP) ──
     Timer {
         id: rootsRefreshDebounce
@@ -1829,18 +2176,26 @@ Singleton {
     Process {
         id: mountMonitorProc
         command: ["gio", "mount", "-o"]
-        running: true
+        running: false
         stdout: SplitParser {
             onRead: line => {
-                if (line && line.trim().length > 0)
+                const t = String(line ?? "").trim();
+                // Ignore gio's startup banner ("Monitoring events. Press Ctrl+C to quit.")
+                if (t.length > 0 && !t.startsWith("Monitoring events"))
                     rootsRefreshDebounce.restart();
             }
         }
     }
 
-    function loadIiLinkPhones(): void {
+    property double _iiLinkPhonesLastAt: 0
+
+    function loadIiLinkPhones(force): void {
         if (root._iiLinkPhonesActive || iiLinkPhonesProc.running)
             return;
+        const now = Date.now();
+        if (!force && root._iiLinkMountDev.length === 0 && (now - root._iiLinkPhonesLastAt) < 2000)
+            return;
+        root._iiLinkPhonesLastAt = now;
         root._iiLinkPhonesActive = true;
         iiLinkPhonesProc._buf = "";
         iiLinkPhonesProc.command = ["qs", "-c", "ii", "ipc", "call", "iiLink", "phoneFilesStatus"];
@@ -2071,13 +2426,36 @@ Singleton {
         }
     }
 
+    Timer {
+        id: deferredStartupTimer
+        interval: 250
+        repeat: false
+        running: false
+        onTriggered: {
+            root.loadIiLinkPhones(false);
+            mountMonitorProc.running = true;
+        }
+    }
+
+    Timer {
+        id: deferredHelperCheckTimer
+        interval: 2500
+        repeat: false
+        running: false
+        onTriggered: {
+            if (!root.helperChecked)
+                root.checkHelper();
+        }
+    }
+
     Component.onCompleted: {
-        root.checkHelper();
-        root.loadIiLinkPhones();
+        deferredStartupTimer.start();
+        deferredHelperCheckTimer.start();
     }
 
     Component.onDestruction: {
         mountMonitorProc.running = false;
+        searchProc.running = false;
         smartProc.running = false;
         spaceLensProc.running = false;
     }

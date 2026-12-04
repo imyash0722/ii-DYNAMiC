@@ -138,7 +138,14 @@ Item {
         actionProc.running = true;
     }
 
-    Component.onCompleted: root.refreshStatus()
+    // Defer initial --status probe off page incubation so Settings navigation renders first frame cleanly.
+    Timer {
+        id: initialStatusTimer
+        interval: 0
+        repeat: false
+        running: true
+        onTriggered: root.refreshStatus()
+    }
 
     Process {
         id: statusProc

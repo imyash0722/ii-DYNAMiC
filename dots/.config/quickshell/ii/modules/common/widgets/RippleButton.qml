@@ -278,21 +278,22 @@ Button {
             // also fire the primary one, or opening a quick toggle's settings would toggle
             // it on the way in.
             if (longPressTimer.fired) {
+                // Fade ripple before invoking the callback: actions that close
+                // or unload this control invalidate its QML context synchronously.
+                if (root.rippleEnabled && root.animationsEnabled)
+                    root.fadeRipple();
                 // Run the alt action on release, not when the timer fires. Opening a dialog
                 // while the finger is still down put its scrim under that finger, and the
                 // release then dismissed what had just opened.
                 if (root.altAction)
                     root.altAction();
-                if (root.rippleEnabled && root.animationsEnabled)
-                    root.fadeRipple();
                 return;
             }
+            if (root.rippleEnabled && root.animationsEnabled)
+                root.fadeRipple();
             if (root.releaseAction)
                 root.releaseAction();
             root.click();
-            if (!root.rippleEnabled || !root.animationsEnabled)
-                return;
-            root.fadeRipple();
         }
         // A finger has no right button. Everywhere the desktop shell says "right-click to
         // configure" — a quick toggle's settings dialog, most of all — a touch-first family

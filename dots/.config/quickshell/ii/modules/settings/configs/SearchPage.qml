@@ -176,7 +176,7 @@ ContentPage {
                 if (line && imports.indexOf(line) === -1)
                     imports.push(line);
         let qmlStr = imports.join("\n") + "\n";
-        qmlStr += "import QtQuick; import QtQuick.Layouts; import qs.modules.common.widgets; import qs.services; import qs.modules.common; \n";
+        qmlStr += "import QtQuick; import QtQuick.Layouts; import qs; import qs.modules.common.widgets; import qs.services; import qs.modules.common; \n";
         qmlStr += "ContentSection { id: __searchSection; searchResult: true; Layout.fillWidth: true; title: " + JSON.stringify(section.title)
             + "; icon: " + JSON.stringify(section.icon) + "; pageId: " + JSON.stringify(section.pageId)
             + "; subPage: " + JSON.stringify(section.subPage || "") + "\n";
@@ -195,8 +195,10 @@ ContentPage {
                 + "; onOpenSubPage: __searchSection.navigateToLandmark(" + JSON.stringify(l.text) + ") }\n";
         qmlStr += "}";
 
+        const blockUrl = (blocks[0].dir.startsWith("/") ? "qs:" : "file://") + blocks[0].dir + "landmarkSection_" + i;
+
         try {
-            Qt.createQmlObject(qmlStr, slot, "file://" + blocks[0].dir + "landmarkSection_" + i);
+            Qt.createQmlObject(qmlStr, slot, blockUrl);
         } catch (e) {
             console.warn("[SearchPage] Failed to build landmark component:", section.title, e, "\nQML String:", qmlStr);
             // The links still lead there.
@@ -235,7 +237,7 @@ ContentPage {
             return;
         }
         let qmlStr = section.fileImports + "\n";
-        qmlStr += "import QtQuick; import QtQuick.Layouts; import qs.modules.common.widgets; import qs.services; import qs.modules.common; \n";
+        qmlStr += "import QtQuick; import QtQuick.Layouts; import qs; import qs.modules.common.widgets; import qs.services; import qs.modules.common; \n";
         qmlStr += "ContentSection { searchResult: true; title: \"" + section.title.replace(/"/g, '\\"') + "\"; icon: \"" + section.icon + "\"; pageId: \"" + (section.pageId ? section.pageId.replace(/"/g, '\\"') : "") + "\"; subPage: \"" + (section.subPage ? section.subPage.replace(/"/g, '\\"') : "") + "\"; Layout.fillWidth: true; \n";
 
         for (let j = 0; j < section.items.length; j++) {
@@ -258,7 +260,7 @@ ContentPage {
         // file's directory, not this page's: a sub-page in widgets/ otherwise
         // failed to compile and its matches were counted but never shown.
         const sourceDir = section.sourceKey.substring(0, section.sourceKey.lastIndexOf("/") + 1);
-        const cloneUrl = "file://" + sourceDir + "dynamicSection_" + i;
+        const cloneUrl = (sourceDir.startsWith("/") ? "qs:" : "file://") + sourceDir + "dynamicSection_" + i;
 
         try {
             Qt.createQmlObject(qmlStr, slot, cloneUrl);

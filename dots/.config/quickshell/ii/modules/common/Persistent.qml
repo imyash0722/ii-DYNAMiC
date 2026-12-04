@@ -478,6 +478,8 @@ Singleton {
                 // The Outlook equivalent. Each entry includes the account,
                 // message attachment identity and a content digest.
                 property list<string> timetableOutlookIcsImports: []
+                // Dismissed state for the Google reauthorization banner in Calendar.
+                property bool authBannerDismissed: false
                 // Dev tools page: the tool and category shown when it reopens.
                 property string devToolsToolId: ""
                 property string devToolsCategory: "all"
