@@ -3159,6 +3159,12 @@ Scope {
                     id: notchContent
                     anchors.fill: parent
                     activityId: root.faceId
+                    // Pre-warm the dashboard grid while hovering so opening reveals at once.
+                    dashboardWarming: hoverIntent.hovered
+                        && !root.explicitSurfaceActive
+                        && !root.expandSuppressed
+                        && !root.faceClosedUnderPointer
+                        && !IslandRegistry.isInteractive(root.pagedId)
                     // The expanded presentation of the activity on screen, when it has
                     // one: see NotchIsland.presentation.
                     expanded: root.presentation === "expanded"

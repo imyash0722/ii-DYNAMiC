@@ -70,6 +70,18 @@ class IdlePerformanceLifecycleContractTests(unittest.TestCase):
         self.assertIn("property bool keepRightSidebarLoaded: false", config)
         self.assertIn("property bool keepLeftSidebarLoaded: false", config)
 
+    def test_on_demand_widget_loaders_prewarm_or_finish_synchronously_when_open(self):
+        island = self.read("modules/ii/dynamicIsland/styles/notch/NotchIsland.qml")
+        content = self.read("modules/ii/dynamicIsland/styles/notch/NotchContent.qml")
+        sidebar = self.read("modules/ii/sidebarDashboard/SidebarDashboardContent.qml")
+        bottom = self.read("modules/ii/sidebarDashboard/BottomWidgetGroup.qml")
+
+        self.assertIn("dashboardWarming: hoverIntent.hovered", island)
+        self.assertIn("content.dashboardWarming", content)
+        self.assertIn("asynchronous: !content.isDashboard", content)
+        self.assertIn("asynchronous: !(root.isLoadedOnLeft ? GlobalStates.sidebarLeftOpen : GlobalStates.sidebarRightOpen)", sidebar)
+        self.assertIn("asynchronous: !GlobalStates.sidebarRightOpen", bottom)
+
 
 if __name__ == "__main__":
     unittest.main()

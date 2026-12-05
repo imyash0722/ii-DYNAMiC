@@ -190,8 +190,10 @@ Item {
      * behavior back explicitly: one resident grid and instant openings, traded for its
      * RAM while idle (the tiles' CPU stays gated on being drawn either way).
      */
+    /** True while hovering/approaching the island so the grid can pre-warm before open. */
+    property bool dashboardWarming: false
     readonly property bool dashboardWanted: IslandPolicy.keepDashboardLoaded || content.isDashboard
-        || content.dashboardReveal > 0 || content.pendingPage.pageId !== ""
+        || content.dashboardWarming || content.dashboardReveal > 0 || content.pendingPage.pageId !== ""
 
     onIsDashboardChanged: {
         // Leaving the dashboard leaves it clean: out of edit mode, back on the grid -
@@ -1141,16 +1143,14 @@ Item {
         id: dashboardLoader
         anchors.fill: parent
         /**
-         * Built while the dashboard can be seen and destroyed a minute after it cannot;
-         * see `dashboardWanted`. Always asynchronous: building the grid takes a good part
-         * of an expansion and must never run in the morph's way - it incubates off the
-         * GUI thread on every open instead of freezing the shell. The morph does not
-         * wait for it either: `DashboardMetrics` already gives the island its final
-         * target.
+         * Built while the dashboard can be seen (or pre-warmed on hover) and destroyed a
+         * minute after it closes; see `dashboardWanted`. Incubates asynchronously while
+         * hidden/hovering, then finishes synchronously when open (`isDashboard`) so Qt
+         * does not throttle incubation to a few ms/frame behind the morph animation.
          */
         requested: content.dashboardWanted
         retainFor: 60000
-        asynchronous: true
+        asynchronous: !content.isDashboard && content.dashboardReveal <= 0 && content.pendingPage.pageId === ""
         // The other half of the crossfade: clean opacity + subtle scale (no giant blur FBO).
         opacity: content.dashboardReveal
         scale: 0.97 + 0.03 * content.dashboardReveal

@@ -448,9 +448,9 @@ Rectangle {
                 id: tabStack
                 anchors.fill: parent
                 // Unload the active bottom widget when collapsed so collapsing
-                // the bottom group actually frees its RAM.
+                // the bottom group actually frees its RAM; sync when open so slide anims don't throttle load.
                 active: root.contentActivated && !root.effectivelyCollapsed
-                asynchronous: true
+                asynchronous: !GlobalStates.sidebarRightOpen
 
                 property url pendingUrl: root.currentTabMeta.url
                 source: pendingUrl

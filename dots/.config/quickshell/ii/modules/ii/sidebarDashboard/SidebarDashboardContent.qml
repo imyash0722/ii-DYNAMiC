@@ -602,11 +602,10 @@ Item {
 
                 Loader {
                     id: centerGroup
-                    // Notifications remain backed by their global service; only the
-                    // heavy visual center group is incubated after the sidebar
-                    // slide and then kept warm for this dashboard instance.
+                    // Pre-warm asynchronously when cached hidden; build synchronously once
+                    // open so the sidebar slide animation never starves Qt async incubation.
                     active: root.deferredContentReady && !root.controlCenter
-                    asynchronous: true
+                    asynchronous: !(root.isLoadedOnLeft ? GlobalStates.sidebarLeftOpen : GlobalStates.sidebarRightOpen)
                     sourceComponent: CenterWidgetGroup {
                         collapsed: root.notificationsCollapsed
                         entranceTrigger: root.entranceTrigger
