@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import QtQuick.Layouts
+import qs.services
 import qs.modules.common
 import qs.modules.common.widgets
 import ".."
@@ -586,7 +587,7 @@ Item {
                 text: root.subText.length > 0
                     ? root.subText
                     : (root.isDir
-                        ? `${root.childCount} ${root.childCount === 1 ? "item" : "items"}`
+                        ? (root.childCount >= 0 ? `${root.childCount} ${root.childCount === 1 ? "item" : "items"}` : Translation.tr("Folder"))
                         : Fmt.fmtAgo(root.item?.mtime ?? 0))
                 font.family: FileManagerStyle.fontMain
                 font.pixelSize: 11

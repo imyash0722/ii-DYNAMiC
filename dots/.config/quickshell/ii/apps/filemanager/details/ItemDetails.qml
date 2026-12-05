@@ -144,25 +144,31 @@ ColumnLayout {
                 root.asyncMeta = res;
         });
         if (root.isDir && !root.inTrash) {
-            FileManagerService.listDir(p, root.store?.showHidden ?? false, res => {
-                if (tok !== root._metaToken)
-                    return;
-                if (res && res.ok && Array.isArray(res.items))
-                    root.folderChildren = res.items;
+            const isUsbMtp = p.indexOf("/gvfs/mtp:") >= 0 || p.indexOf("/gvfs/gphoto2:") >= 0 || p.indexOf("/gvfs/afc:") >= 0;
+            if (isUsbMtp) {
                 root.folderListLoaded = true;
-            });
-            FileManagerService.loadDu(p, 500, res => {
-                if (tok !== root._metaToken)
-                    return;
-                if (res && res.ok && Array.isArray(res.items)) {
-                    let sum = 0;
-                    for (let i = 0; i < res.items.length; i++)
-                        sum += Number(res.items[i]?.size ?? 0);
-                    root.folderSubdirBytes = sum;
-                } else {
-                    root.folderSubdirBytes = 0;
-                }
-            });
+                root.folderSubdirBytes = 0;
+            } else {
+                FileManagerService.peekDir(p, root.store?.showHidden ?? false, res => {
+                    if (tok !== root._metaToken)
+                        return;
+                    if (res && res.ok && Array.isArray(res.items))
+                        root.folderChildren = res.items;
+                    root.folderListLoaded = true;
+                });
+                FileManagerService.loadDu(p, 500, res => {
+                    if (tok !== root._metaToken)
+                        return;
+                    if (res && res.ok && Array.isArray(res.items)) {
+                        let sum = 0;
+                        for (let i = 0; i < res.items.length; i++)
+                            sum += Number(res.items[i]?.size ?? 0);
+                        root.folderSubdirBytes = sum;
+                    } else {
+                        root.folderSubdirBytes = 0;
+                    }
+                });
+            }
         }
     }
 
@@ -198,7 +204,7 @@ ColumnLayout {
     readonly property var infoRowsModel: {
         const rows = [];
         const sz = root.isDir
-            ? `${root.folderTotalBytes >= 0 ? Fmt.fmtSize(root.folderTotalBytes) : "…"} · ${Number(root.item?.childCount ?? root.folderChildren.length)} ${Translation.tr("items")}`
+            ? `${root.folderTotalBytes >= 0 ? Fmt.fmtSize(root.folderTotalBytes) : "…"} · ${Number(root.item?.childCount ?? -1) >= 0 ? Number(root.item.childCount) : root.folderChildren.length} ${Translation.tr("items")}`
             : Fmt.fmtSize(root.item?.size ?? 0);
         rows.push({ icon: "straighten", label: Translation.tr("Size"), value: sz });
         rows.push({

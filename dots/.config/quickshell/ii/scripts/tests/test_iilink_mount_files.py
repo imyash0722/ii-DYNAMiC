@@ -145,6 +145,11 @@ class MountFilesTests(unittest.TestCase):
             self.assertNotIn("WARNING", err)
             self.assertNotIn("Connection reset by peer", err)
 
+    def test_iilink_service_disables_ssh_askpass_with_mount_helper(self) -> None:
+        svc = (TESTS_DIR.parents[1] / "services/IiLinkService.qml").read_text(encoding="utf-8")
+        self.assertIn('SSH_ASKPASS_REQUIRE: "never"', svc)
+        self.assertIn("iiLink/mount_files.py", svc)
+
 
 if __name__ == "__main__":
     unittest.main()
